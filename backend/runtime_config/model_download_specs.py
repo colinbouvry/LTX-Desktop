@@ -267,7 +267,7 @@ def get_model_cp_spec(cp_id: ModelCheckpointID) -> ModelCheckpointSpec:
                 # runs the base model with CFG; stage 2 upsamples and refines with this
                 # on a distilled schedule, which is where the sharpening comes from.
                 relative_path=LTX_2_5_FAMILY_DIR / "ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
-                expected_size_bytes=8_899_674_240,
+                expected_size_bytes=8_899_889_568,
                 is_folder=False,
                 repo_id="Lightricks/LTX-2.5",
                 description="LTX 2.5 stage-2 refinement LoRA",
@@ -448,7 +448,9 @@ def get_ltx_model_spec(model_id: LTXLocalModelId) -> LTXLocalModelSpec:
                 # negative prompt, which the distilled pipeline has no parameter for.
                 relevance=LTXLocalModelRelevant(upgrade_messages={}),
                 supported_pipelines=_DEV_PIPELINES_2_5,
-                version_label="2.5",
+                # Settings lists models by this label, so sharing "2.5" with the
+                # distilled model left two rows a user cannot tell apart.
+                version_label="2.5 Pro (local)",
                 api_prompt_embedding_model=LTX_2_5_API_PROMPT_EMBEDDING_MODEL,
                 wants_audio_visual_captions=True,
                 prompt_enhancer_cp="gemma-4-e2b-it",

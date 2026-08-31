@@ -554,6 +554,9 @@ class TestLtxVersions:
 
     def test_version_labels(self):
         assert get_ltx_model_spec("ltx-2.5-22b-distilled").version_label == "2.5"
+        # Settings renders this label and nothing else, so the two 2.5 checkpoints must
+        # not share one or the list shows two indistinguishable rows.
+        assert get_ltx_model_spec("ltx-2.5-22b-dev").version_label == "2.5 Pro (local)"
         assert get_ltx_model_spec("ltx-2.3-22b-distilled-1.1").version_label == "2.3"
         assert get_ltx_model_spec("ltx-2.3-22b-distilled").version_label == "2.3 (1.0)"
 
