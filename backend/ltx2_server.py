@@ -124,6 +124,8 @@ if use_sage_attention:
         from sageattention import sageattn  # type: ignore[reportMissingImports]
         import torch.nn.functional as F
 
+        from services.patches import sage_attention_gate
+
         _original_sdpa = F.scaled_dot_product_attention
 
         _SAGE_SUPPORTED_HEADDIMS = {64, 96, 128}
@@ -155,6 +157,9 @@ if use_sage_attention:
                     and attn_mask is None
                     and dropout_p == 0.0
                     and query.shape[-1] in _SAGE_SUPPORTED_HEADDIMS
+                    # Some pipelines compute wrongly under the INT8 kernel and opt out
+                    # for the duration of their inference — see sage_attention_gate.
+                    and not sage_attention_gate.is_disabled()
                 ):
                     return _sageattn_call(query, key, value, is_causal)
                 else:
