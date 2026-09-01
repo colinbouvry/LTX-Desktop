@@ -391,6 +391,8 @@ export class ApiClient {
 
   static extend = makeEndpointClient('/api/extend', 'post')
 
+  static convertToHdr = makeEndpointClient('/api/hdr/convert', 'post')
+
   static startHuggingFaceLogin = makeEndpointClient('/api/auth/huggingface/login', 'post')
 
   static getHuggingFaceAuthStatus = makeEndpointClient('/api/auth/huggingface/status', 'get')

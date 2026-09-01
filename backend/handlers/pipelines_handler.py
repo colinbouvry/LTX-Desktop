@@ -17,9 +17,12 @@ from runtime_config.model_download_specs import (
 )
 from runtime_config.runtime_policy import streaming_prefetch_count_for_mode
 from services.interfaces import (
+    HdrPipeline,
     A2VPipeline,
     DepthProcessorPipeline,
     FastVideoPipeline,
+)
+from services.interfaces import (
     ImageGenerationPipeline,
     GpuCleaner,
     IcLoraPipeline,
@@ -35,6 +38,7 @@ from state.app_state_types import (
     GpuGeneration,
     GenerationRunning,
     GpuSlot,
+    HdrPipelineState,
     ICLoraState,
     RetakePipelineState,
     VideoPipelineState,
@@ -55,6 +59,7 @@ class PipelinesHandler(StateHandlerBase):
         gpu_cleaner: GpuCleaner,
         fast_video_pipeline_class: type[FastVideoPipeline],
         quality_video_pipeline_class: type[FastVideoPipeline],
+        hdr_pipeline_class: type[HdrPipeline],
         image_generation_pipeline_class: type[ImageGenerationPipeline],
         ic_lora_pipeline_class: type[IcLoraPipeline],
         depth_processor_pipeline_class: type[DepthProcessorPipeline],
@@ -68,6 +73,7 @@ class PipelinesHandler(StateHandlerBase):
         self._gpu_cleaner = gpu_cleaner
         self._fast_video_pipeline_class = fast_video_pipeline_class
         self._quality_video_pipeline_class = quality_video_pipeline_class
+        self._hdr_pipeline_class = hdr_pipeline_class
         self._image_generation_pipeline_class = image_generation_pipeline_class
         self._ic_lora_pipeline_class = ic_lora_pipeline_class
         self._depth_processor_pipeline_class = depth_processor_pipeline_class
@@ -327,6 +333,56 @@ class PipelinesHandler(StateHandlerBase):
                 self.state.gpu_slot = GpuSlot(active_pipeline=state)
                 self._assert_invariants()
 
+        return state
+
+    def load_hdr_pipeline(self) -> HdrPipelineState:
+        """Build the SDR->HDR pipeline and take the GPU slot.
+
+        Occupying the slot is what makes progress, cancellation and eviction work: a
+        conversion is a multi-minute GPU job, and start_generation() refuses to run
+        without a slot.
+
+        The base model is the newest IC-LoRA-capable one on disk, NOT the model the user
+        picked for generation. The HDR adapter is built for one LTX generation; on any
+        other it loads without complaint and decodes to NaN, which the encoder turns into
+        a black clip carrying correct HDR tags.
+        """
+        from runtime_config.model_download_specs import (
+            get_existing_cp_path,
+            resolve_ic_lora_capable_ltx_model_id,
+        )
+
+        self._install_text_patches_if_needed()
+        gemma_root = self._text_handler.resolve_gemma_root()
+        model_id = resolve_ic_lora_capable_ltx_model_id(self.models_dir)
+        if model_id is None:
+            raise HTTPError(409, "NO_IC_LORA_CAPABLE_LTX_MODEL")
+        paths = self._resolve_ltx_paths(model_id, gemma_root)
+
+        self._evict_gpu_pipeline_for_swap()
+        pipeline = self._hdr_pipeline_class.create(
+            paths.checkpoint_path,
+            paths.gemma_root,
+            paths.upsampler_path,
+            self.config.device,
+            streaming_prefetch_count_for_mode(self.config.local_generations_mode),
+            hdr_lora_path=str(get_existing_cp_path(self.models_dir, "ltx-2.3-22b-ic-lora-hdr")),
+            scene_embeddings_path=str(
+                get_existing_cp_path(self.models_dir, "ltx-2.3-22b-ic-lora-hdr-scene-emb")
+            ),
+            video_vae_path=paths.video_vae_path,
+            audio_vae_path=paths.audio_vae_path,
+        )
+        state = HdrPipelineState(
+            pipeline=pipeline,
+            ltx_model_id=model_id,
+            gemma_root=gemma_root,
+            video_vae_path=paths.video_vae_path,
+        )
+
+        with self._lock:
+            self.state.gpu_slot = GpuSlot(active_pipeline=state)
+            self._assert_invariants()
         return state
 
     def load_ic_lora(

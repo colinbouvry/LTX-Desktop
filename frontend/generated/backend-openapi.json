@@ -14,6 +14,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -363,6 +365,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -418,6 +422,8 @@
               "ltx-2.5-22b-distilled",
               "ltx-2.5-22b-dev",
               "ltx-2.5-22b-distilled-lora",
+              "ltx-2.3-22b-ic-lora-hdr",
+              "ltx-2.3-22b-ic-lora-hdr-scene-emb",
               "ltx-2.5-spatial-upscaler-x2-1.0",
               "ltx-2.5-video-vae",
               "ltx-2.5-video-vae-conv",
@@ -482,6 +488,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -569,6 +577,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -599,6 +609,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -630,6 +642,8 @@
                   "ltx-2.5-22b-distilled",
                   "ltx-2.5-22b-dev",
                   "ltx-2.5-22b-distilled-lora",
+                  "ltx-2.3-22b-ic-lora-hdr",
+                  "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                   "ltx-2.5-spatial-upscaler-x2-1.0",
                   "ltx-2.5-video-vae",
                   "ltx-2.5-video-vae-conv",
@@ -1473,6 +1487,75 @@
           "message"
         ],
         "title": "HTTPErrorResponse",
+        "type": "object"
+      },
+      "HdrConvertCancelledResponse": {
+        "properties": {
+          "status": {
+            "const": "cancelled",
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status"
+        ],
+        "title": "HdrConvertCancelledResponse",
+        "type": "object"
+      },
+      "HdrConvertCompleteResponse": {
+        "properties": {
+          "exr_dir": {
+            "title": "Exr Dir",
+            "type": "string"
+          },
+          "status": {
+            "const": "complete",
+            "title": "Status",
+            "type": "string"
+          },
+          "video_path": {
+            "title": "Video Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "video_path",
+          "exr_dir"
+        ],
+        "title": "HdrConvertCompleteResponse",
+        "type": "object"
+      },
+      "HdrConvertRequest": {
+        "description": "Convert a finished SDR clip to HDR. No prompt: the adapter carries its own.",
+        "properties": {
+          "conditioning_strength": {
+            "default": 1.0,
+            "maximum": 2.0,
+            "minimum": 0.0,
+            "title": "Conditioning Strength",
+            "type": "number"
+          },
+          "high_quality": {
+            "default": false,
+            "title": "High Quality",
+            "type": "boolean"
+          },
+          "seed": {
+            "default": 11,
+            "title": "Seed",
+            "type": "integer"
+          },
+          "video_path": {
+            "title": "Video Path",
+            "type": "string"
+          }
+        },
+        "required": [
+          "video_path"
+        ],
+        "title": "HdrConvertRequest",
         "type": "object"
       },
       "HealthResponse": {
@@ -2410,6 +2493,8 @@
                   "ltx-2.5-22b-distilled",
                   "ltx-2.5-22b-dev",
                   "ltx-2.5-22b-distilled-lora",
+                  "ltx-2.3-22b-ic-lora-hdr",
+                  "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                   "ltx-2.5-spatial-upscaler-x2-1.0",
                   "ltx-2.5-video-vae",
                   "ltx-2.5-video-vae-conv",
@@ -3139,6 +3224,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3169,6 +3256,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3213,6 +3302,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3279,6 +3370,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3319,6 +3412,8 @@
               "ltx-2.5-22b-distilled",
               "ltx-2.5-22b-dev",
               "ltx-2.5-22b-distilled-lora",
+              "ltx-2.3-22b-ic-lora-hdr",
+              "ltx-2.3-22b-ic-lora-hdr-scene-emb",
               "ltx-2.5-spatial-upscaler-x2-1.0",
               "ltx-2.5-video-vae",
               "ltx-2.5-video-vae-conv",
@@ -3406,6 +3501,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3435,6 +3532,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3535,6 +3634,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -3571,6 +3672,8 @@
                 "ltx-2.5-22b-distilled",
                 "ltx-2.5-22b-dev",
                 "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                 "ltx-2.5-spatial-upscaler-x2-1.0",
                 "ltx-2.5-video-vae",
                 "ltx-2.5-video-vae-conv",
@@ -4347,6 +4450,8 @@
                   "ltx-2.5-22b-distilled",
                   "ltx-2.5-22b-dev",
                   "ltx-2.5-22b-distilled-lora",
+                  "ltx-2.3-22b-ic-lora-hdr",
+                  "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                   "ltx-2.5-spatial-upscaler-x2-1.0",
                   "ltx-2.5-video-vae",
                   "ltx-2.5-video-vae-conv",
@@ -4384,6 +4489,8 @@
                   "ltx-2.5-22b-distilled",
                   "ltx-2.5-22b-dev",
                   "ltx-2.5-22b-distilled-lora",
+                  "ltx-2.3-22b-ic-lora-hdr",
+                  "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                   "ltx-2.5-spatial-upscaler-x2-1.0",
                   "ltx-2.5-video-vae",
                   "ltx-2.5-video-vae-conv",
@@ -4429,6 +4536,8 @@
                   "ltx-2.5-22b-distilled",
                   "ltx-2.5-22b-dev",
                   "ltx-2.5-22b-distilled-lora",
+                  "ltx-2.3-22b-ic-lora-hdr",
+                  "ltx-2.3-22b-ic-lora-hdr-scene-emb",
                   "ltx-2.5-spatial-upscaler-x2-1.0",
                   "ltx-2.5-video-vae",
                   "ltx-2.5-video-vae-conv",
@@ -5141,6 +5250,65 @@
         "summary": "Route Mps Memory",
         "tags": [
           "health"
+        ]
+      }
+    },
+    "/api/hdr/convert": {
+      "post": {
+        "operationId": "route_hdr_convert_api_hdr_convert_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HdrConvertRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "anyOf": [
+                    {
+                      "$ref": "#/components/schemas/HdrConvertCompleteResponse"
+                    },
+                    {
+                      "$ref": "#/components/schemas/HdrConvertCancelledResponse"
+                    }
+                  ],
+                  "title": "Response Route Hdr Convert Api Hdr Convert Post"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Route Hdr Convert",
+        "tags": [
+          "hdr"
         ]
       }
     },

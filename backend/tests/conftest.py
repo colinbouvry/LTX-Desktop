@@ -90,6 +90,7 @@ def test_state(tmp_path: Path, fake_services: FakeServices):
         # The non-distilled path shares the fake: tests exercise selection and
         # wiring, not the two-stage sampler itself.
         quality_video_pipeline_class=type(fake_services.fast_video_pipeline),
+        hdr_pipeline_class=type(fake_services.hdr_pipeline),
         image_generation_pipeline_class=type(fake_services.image_generation_pipeline),
         ic_lora_pipeline_class=type(fake_services.ic_lora_pipeline),
         depth_processor_pipeline_class=type(fake_services.depth_processor_pipeline),
@@ -224,6 +225,19 @@ def create_fake_ic_lora_files(test_state):
             else:
                 depth_path.mkdir(parents=True, exist_ok=True)
                 (depth_path / "config.json").write_text("{}", encoding="utf-8")
+
+    return _create
+
+
+@pytest.fixture
+def create_fake_hdr_files(test_state):
+    """The HDR adapter needs both files: the LoRA and its scene embeddings."""
+
+    def _create():
+        for cp_id in ("ltx-2.3-22b-ic-lora-hdr", "ltx-2.3-22b-ic-lora-hdr-scene-emb"):
+            path = _test_model_path(test_state, cp_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x00" * 1024)
 
     return _create
 

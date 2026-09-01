@@ -14,6 +14,7 @@ if TYPE_CHECKING:
         A2VPipeline,
         DepthProcessorPipeline,
         FastVideoPipeline,
+        HdrPipeline,
         ImageGenerationPipeline,
         IcLoraPipeline,
         PoseProcessorPipeline,
@@ -157,6 +158,21 @@ class ICLoraState:
 
 
 @dataclass
+class HdrPipelineState:
+    """Occupies the GPU slot for the duration of a conversion.
+
+    Held like any other pipeline so the progress, cancel and eviction machinery treat a
+    205s HDR pass as the long GPU job it is, rather than something that can run alongside
+    a generation.
+    """
+
+    pipeline: HdrPipeline
+    ltx_model_id: LTXLocalModelId  # cache key -- see VideoPipelineState.ltx_model_id
+    gemma_root: str | None = None  # cache key -- see VideoPipelineState.gemma_root
+    video_vae_path: str | None = None  # cache key -- see VideoPipelineState.video_vae_path
+
+
+@dataclass
 class A2VPipelineState:
     pipeline: A2VPipeline
     ltx_model_id: LTXLocalModelId  # cache key — see VideoPipelineState.ltx_model_id
@@ -236,7 +252,14 @@ ActiveGeneration = GpuGeneration | ApiGeneration
 
 @dataclass
 class GpuSlot:
-    active_pipeline: VideoPipelineState | ICLoraState | A2VPipelineState | RetakePipelineState | ImageGenerationPipeline
+    active_pipeline: (
+        VideoPipelineState
+        | ICLoraState
+        | A2VPipelineState
+        | RetakePipelineState
+        | HdrPipelineState
+        | ImageGenerationPipeline
+    )
 
 
 @dataclass

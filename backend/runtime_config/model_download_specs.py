@@ -274,6 +274,28 @@ def get_model_cp_spec(cp_id: ModelCheckpointID) -> ModelCheckpointSpec:
                 repo_filename="loras/ltx-2.5-22b-distilled-lora-450-bf16.safetensors",
                 gated=True,
             )
+        case "ltx-2.3-22b-ic-lora-hdr":
+            return ModelCheckpointSpec(
+                # SDR -> HDR adapter. A 2.3 IC-LoRA, but it loads against the 2.5
+                # transformer -- verified before wiring rather than assumed.
+                relative_path=Path("ic-loras") / "hdr" / "ltx-2.3-22b-ic-lora-hdr-0.9.safetensors",
+                expected_size_bytes=327_309_312,
+                is_folder=False,
+                repo_id="Lightricks/LTX-2.3-22b-IC-LoRA-HDR",
+                description="HDR conversion adapter",
+                gated=True,
+            )
+        case "ltx-2.3-22b-ic-lora-hdr-scene-emb":
+            return ModelCheckpointSpec(
+                # Scene text embeddings the HDR pipeline requires alongside the adapter;
+                # it takes no prompt of its own.
+                relative_path=Path("ic-loras") / "hdr" / "ltx-2.3-22b-ic-lora-hdr-scene-emb.safetensors",
+                expected_size_bytes=12_583_096,
+                is_folder=False,
+                repo_id="Lightricks/LTX-2.3-22b-IC-LoRA-HDR",
+                description="HDR scene embeddings",
+                gated=True,
+            )
         case "ltx-2.5-spatial-upscaler-x2-1.0":
             return ModelCheckpointSpec(
                 relative_path=LTX_2_5_FAMILY_DIR / "ltx-2.5-latent-spatial-upscaler-x2-bf16-1.0.safetensors",
@@ -734,6 +756,23 @@ def resolve_active_ltx_model_id(
         if _ltx_generation_bundle_on_disk(models_dir, model_id):
             return model_id
     return get_downloaded_ltx_model_id(models_dir)
+
+
+def resolve_ic_lora_capable_ltx_model_id(models_dir: Path) -> LTXLocalModelId | None:
+    """Newest downloaded model whose spec declares IC-LoRAs, or None.
+
+    IC-LoRA adapters are built against one LTX generation and only that one. Applying a
+    2.3 adapter to a 2.5 transformer loads without error -- the key names still match --
+    and then decodes to NaN, which reaches the user as a silently black clip. So callers
+    that must run an IC-LoRA resolve their base model here rather than through
+    ``resolve_active_ltx_model_id``, which follows the user's generation choice.
+    """
+    for model_id in ALL_LTX_LOCAL_MODEL_IDS:
+        if get_ltx_model_spec(model_id).ic_loras_spec is None:
+            continue
+        if _ltx_generation_bundle_on_disk(models_dir, model_id):
+            return model_id
+    return None
 
 
 def _validate_model_cp_specs() -> None:

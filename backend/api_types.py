@@ -20,6 +20,8 @@ ModelCheckpointID = Literal[
     "ltx-2.5-22b-distilled",
     "ltx-2.5-22b-dev",
     "ltx-2.5-22b-distilled-lora",
+    "ltx-2.3-22b-ic-lora-hdr",
+    "ltx-2.3-22b-ic-lora-hdr-scene-emb",
     "ltx-2.5-spatial-upscaler-x2-1.0",
     "ltx-2.5-video-vae",
     "ltx-2.5-video-vae-conv",
@@ -385,6 +387,31 @@ class LtxInsufficientFundsErrorResponse(BaseModel):
 # ============================================================
 # Request Models
 # ============================================================
+
+
+class HdrConvertRequest(BaseModel):
+    """Convert a finished SDR clip to HDR. No prompt: the adapter carries its own."""
+
+    video_path: str
+    seed: int = 11
+    # Higher keeps the source more literally; lower lets the adapter reinterpret.
+    conditioning_strength: float = Field(default=1.0, ge=0.0, le=2.0)
+    high_quality: bool = False
+
+
+class HdrConvertCompleteResponse(BaseModel):
+    status: Literal["complete"]
+    # HEVC Main 10, BT.2020 / HLG.
+    video_path: str
+    # One EXR per frame, for grading. Sits beside the master.
+    exr_dir: str
+
+
+class HdrConvertCancelledResponse(BaseModel):
+    status: Literal["cancelled"]
+
+
+HdrConvertResponse = HdrConvertCompleteResponse | HdrConvertCancelledResponse
 
 
 class OutputGenerationParams(BaseModel):

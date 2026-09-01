@@ -1129,6 +1129,77 @@ class FakeTextEncoder:
         return None
 
 
+class FakeHdrPipeline:
+    """Records conversions instead of running the HDR adapter."""
+
+    _singleton: "FakeHdrPipeline | None" = None
+
+    def __init__(self) -> None:
+        self.conversions: list[dict[str, object]] = []
+
+    @classmethod
+    def bind_singleton(cls, pipeline: "FakeHdrPipeline") -> None:
+        cls._singleton = pipeline
+
+    @staticmethod
+    def create(
+        checkpoint_path: str,
+        gemma_root: str | None,
+        upsampler_path: str,
+        device: str | object,
+        streaming_prefetch_count: int | None,
+        *,
+        hdr_lora_path: str,
+        scene_embeddings_path: str,
+        video_vae_path: str | None = None,
+        audio_vae_path: str | None = None,
+    ) -> "FakeHdrPipeline":
+        del checkpoint_path, gemma_root, upsampler_path, device, streaming_prefetch_count
+        del video_vae_path, audio_vae_path
+        pipeline = FakeHdrPipeline._singleton
+        if pipeline is None:
+            raise RuntimeError("FakeHdrPipeline singleton is not bound")
+        # Recorded so a test can assert both adapter files reached the pipeline: the
+        # scene embeddings are as required as the LoRA and easy to forget.
+        pipeline.conversions.append(
+            {"hdr_lora_path": hdr_lora_path, "scene_embeddings_path": scene_embeddings_path}
+        )
+        return pipeline
+
+    def convert(
+        self,
+        source_path: str,
+        output_path: str,
+        *,
+        seed: int,
+        height: int,
+        width: int,
+        num_frames: int,
+        frame_rate: float,
+        conditioning_strength: float = 1.0,
+        high_quality: bool = False,
+    ) -> str:
+        self.conversions.append(
+            {
+                "source_path": source_path,
+                "output_path": output_path,
+                "seed": seed,
+                "height": height,
+                "width": width,
+                "num_frames": num_frames,
+                "frame_rate": frame_rate,
+                "conditioning_strength": conditioning_strength,
+                "high_quality": high_quality,
+            }
+        )
+        # The handler checks the file exists, as the real encoder would have written it.
+        from pathlib import Path
+
+        Path(output_path).parent.mkdir(parents=True, exist_ok=True)
+        Path(output_path).write_bytes(b"fake hdr master")
+        return output_path
+
+
 @dataclass
 class FakeServices:
     http: FakeHTTPClient = field(default_factory=FakeHTTPClient)
@@ -1149,6 +1220,7 @@ class FakeServices:
     a2v_pipeline: FakeA2VPipeline = field(default_factory=FakeA2VPipeline)
     retake_pipeline: FakeRetakePipeline = field(default_factory=FakeRetakePipeline)
     prompt_enhancer_pipeline: FakePromptEnhancerPipeline = field(default_factory=FakePromptEnhancerPipeline)
+    hdr_pipeline: FakeHdrPipeline = field(default_factory=FakeHdrPipeline)
 
     def __post_init__(self) -> None:
         FakeFastVideoPipeline.bind_singleton(self.fast_video_pipeline)
@@ -1158,4 +1230,5 @@ class FakeServices:
         FakePoseProcessorPipeline.bind_singleton(self.pose_processor_pipeline)
         FakeA2VPipeline.bind_singleton(self.a2v_pipeline)
         FakeRetakePipeline.bind_singleton(self.retake_pipeline)
+        FakeHdrPipeline.bind_singleton(self.hdr_pipeline)
         FakePromptEnhancerPipeline.bind_singleton(self.prompt_enhancer_pipeline)

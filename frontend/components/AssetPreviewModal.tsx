@@ -1,7 +1,8 @@
 import { useEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
-import { Check, ChevronLeft, ChevronRight, Copy, X } from 'lucide-react'
+import { Check, ChevronLeft, ChevronRight, Copy, Sun, X } from 'lucide-react'
 import type { Asset } from '../types/project-model'
+import { ApiClient } from '../lib/api-client'
 import { pathToFileUrl } from '../lib/file-url'
 import { formatPipelineDisplayName } from '../lib/video-generation-model-specs'
 
@@ -46,6 +47,8 @@ export function AssetPreviewModal({
   onClose,
 }: AssetPreviewModalProps) {
   const [copiedPrompt, setCopiedPrompt] = useState(false)
+  const [hdrState, setHdrState] = useState<'idle' | 'running' | 'done' | 'failed'>('idle')
+  const [hdrError, setHdrError] = useState<string | null>(null)
 
   useEffect(() => {
     const handleKey = (e: KeyboardEvent) => {
@@ -60,7 +63,30 @@ export function AssetPreviewModal({
   // Reset copy affordance when paging between assets.
   useEffect(() => {
     setCopiedPrompt(false)
+    setHdrState('idle')
+    setHdrError(null)
   }, [asset.id])
+
+  const convertToHdr = async () => {
+    setHdrState('running')
+    setHdrError(null)
+    try {
+      await ApiClient.convertToHdr({
+        video_path: asset.path,
+        seed: 11,
+        // Full strength: this re-renders existing footage, so drifting from the source
+        // is a defect here, not a creative option.
+        conditioning_strength: 1.0,
+        high_quality: false,
+      })
+      // The result lands in the outputs directory with a provenance sidecar, so the
+      // external-generations poll imports it into the open project on its own.
+      setHdrState('done')
+    } catch (e) {
+      setHdrState('failed')
+      setHdrError(e instanceof Error ? e.message : 'HDR conversion failed')
+    }
+  }
 
   // Image assets also store a placeholder `model` (e.g. "fast" for Z-Image) that is not an
   // LTX video pipeline — only label known video pipelines on video assets. Prefer the label
@@ -157,6 +183,38 @@ export function AssetPreviewModal({
             <p className="mt-1 text-sm text-zinc-500">
               {metaParts.join(' • ')}
             </p>
+          )}
+          {asset.type === 'video' && (
+            <div className="mt-3">
+              <button
+                onClick={() => { void convertToHdr() }}
+                disabled={hdrState === 'running'}
+                className={`inline-flex items-center gap-2 rounded-md px-3 py-1.5 text-sm transition-colors ${
+                  hdrState === 'running'
+                    ? 'bg-zinc-800 text-zinc-500 cursor-default'
+                    : 'bg-zinc-800 text-zinc-300 hover:bg-zinc-700 hover:text-white'
+                }`}
+                title="Re-render this clip in HDR (HLG BT.2020 master plus EXR frames)"
+              >
+                <Sun className="h-4 w-4" />
+                {hdrState === 'running' ? 'Converting to HDR…' : 'Convert to HDR'}
+              </button>
+              {hdrState === 'running' && (
+                // Several minutes on a full-length clip, and it holds the GPU: say so
+                // rather than leaving a spinner that looks stuck.
+                <p className="mt-1 text-xs text-zinc-500">
+                  This takes a few minutes and uses the GPU.
+                </p>
+              )}
+              {hdrState === 'done' && (
+                <p className="mt-1 text-xs text-green-400">
+                  Done — the HDR clip is being added to your project.
+                </p>
+              )}
+              {hdrState === 'failed' && (
+                <p className="mt-1 text-xs text-red-400">{hdrError}</p>
+              )}
+            </div>
           )}
         </div>
       </div>
