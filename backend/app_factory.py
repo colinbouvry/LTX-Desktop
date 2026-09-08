@@ -27,6 +27,7 @@ from _routes.suggest_gap_prompt import router as suggest_gap_prompt_router
 from _routes.retake import router as retake_router
 from _routes.extend import router as extend_router
 from _routes.hdr import router as hdr_router
+from _routes.tts import router as tts_router
 from _routes.outputs import router as outputs_router
 from _routes.runtime_policy import router as runtime_policy_router
 from _routes.settings import router as settings_router
@@ -168,6 +169,7 @@ def create_app(
     app.include_router(lora_catalog_router)
     app.include_router(outputs_router)
     app.include_router(hdr_router)
+    app.include_router(tts_router)
     app.include_router(prompt_enhancement_router)
     app.include_router(runtime_policy_router)
     app.include_router(hf_auth_router)

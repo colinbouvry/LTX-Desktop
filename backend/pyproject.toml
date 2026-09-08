@@ -46,6 +46,12 @@ dependencies = [
     # silently falls back to the pyobjc `mpsgraph` backend, which leaks Metal
     # memory per attention call and OOMs longer generations. macOS-only.
     "ninja>=1.11; sys_platform == 'darwin'",
+    # Local TTS. onnxruntime rather than a torch model on purpose: every published
+    # torch TTS package pins torch/transformers/diffusers to exact versions that
+    # collide with the ones LTX needs. This brings onnxruntime + a phonemizer and
+    # touches none of them. espeakng-loader ships the espeak-ng shared library, so
+    # there is no system package to install on Windows.
+    "kokoro-onnx>=0.6.1",
     "opencv-python-headless>=4.8.0",
     "fastapi>=0.141.1",
     # FastAPI 0.129 pinned starlette<1; 0.141+ allows the 1.x line.

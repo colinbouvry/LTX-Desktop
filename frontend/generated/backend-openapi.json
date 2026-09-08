@@ -27,7 +27,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -378,7 +380,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -435,7 +439,9 @@
               "gemma-3-12b-it-qat-q4_0-unquantized",
               "gemma4-12b-with-proj-ltx-2.5",
               "gemma-4-e2b-it",
-              "z-image-turbo"
+              "z-image-turbo",
+              "kokoro-82m-onnx",
+              "kokoro-82m-voices"
             ],
             "title": "Cp Id",
             "type": "string"
@@ -501,7 +507,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -590,7 +598,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -622,7 +632,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -655,7 +667,9 @@
                   "gemma-3-12b-it-qat-q4_0-unquantized",
                   "gemma4-12b-with-proj-ltx-2.5",
                   "gemma-4-e2b-it",
-                  "z-image-turbo"
+                  "z-image-turbo",
+                  "kokoro-82m-onnx",
+                  "kokoro-82m-voices"
                 ],
                 "type": "string"
               },
@@ -2506,7 +2520,9 @@
                   "gemma-3-12b-it-qat-q4_0-unquantized",
                   "gemma4-12b-with-proj-ltx-2.5",
                   "gemma-4-e2b-it",
-                  "z-image-turbo"
+                  "z-image-turbo",
+                  "kokoro-82m-onnx",
+                  "kokoro-82m-voices"
                 ],
                 "type": "string"
               },
@@ -3237,7 +3253,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3269,7 +3287,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3315,7 +3335,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3383,7 +3405,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3425,7 +3449,9 @@
               "gemma-3-12b-it-qat-q4_0-unquantized",
               "gemma4-12b-with-proj-ltx-2.5",
               "gemma-4-e2b-it",
-              "z-image-turbo"
+              "z-image-turbo",
+              "kokoro-82m-onnx",
+              "kokoro-82m-voices"
             ],
             "title": "Model Cp",
             "type": "string"
@@ -3514,7 +3540,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3545,7 +3573,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3647,7 +3677,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -3685,7 +3717,9 @@
                 "gemma-3-12b-it-qat-q4_0-unquantized",
                 "gemma4-12b-with-proj-ltx-2.5",
                 "gemma-4-e2b-it",
-                "z-image-turbo"
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices"
               ],
               "type": "string"
             },
@@ -4319,6 +4353,45 @@
         "title": "SettingsResponse",
         "type": "object"
       },
+      "SpeechVoice": {
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "language": {
+            "title": "Language",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "language"
+        ],
+        "title": "SpeechVoice",
+        "type": "object"
+      },
+      "SpeechVoicesResponse": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "voices": {
+            "items": {
+              "$ref": "#/components/schemas/SpeechVoice"
+            },
+            "title": "Voices",
+            "type": "array"
+          }
+        },
+        "required": [
+          "voices",
+          "available"
+        ],
+        "title": "SpeechVoicesResponse",
+        "type": "object"
+      },
       "StatusResponse": {
         "properties": {
           "status": {
@@ -4415,6 +4488,62 @@
         "title": "SuggestGapPromptResponse",
         "type": "object"
       },
+      "SynthesizeSpeechRequest": {
+        "description": "Synthesize a voiceover line locally, to feed audio-to-video or the timeline.",
+        "properties": {
+          "speed": {
+            "default": 1.0,
+            "maximum": 2.0,
+            "minimum": 0.5,
+            "title": "Speed",
+            "type": "number"
+          },
+          "text": {
+            "maxLength": 5000,
+            "minLength": 1,
+            "title": "Text",
+            "type": "string"
+          },
+          "voice": {
+            "title": "Voice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "text",
+          "voice"
+        ],
+        "title": "SynthesizeSpeechRequest",
+        "type": "object"
+      },
+      "SynthesizeSpeechResponse": {
+        "properties": {
+          "audio_path": {
+            "title": "Audio Path",
+            "type": "string"
+          },
+          "duration": {
+            "title": "Duration",
+            "type": "number"
+          },
+          "sample_rate": {
+            "title": "Sample Rate",
+            "type": "integer"
+          },
+          "voice": {
+            "title": "Voice",
+            "type": "string"
+          }
+        },
+        "required": [
+          "audio_path",
+          "duration",
+          "sample_rate",
+          "voice"
+        ],
+        "title": "SynthesizeSpeechResponse",
+        "type": "object"
+      },
       "TargetResolution": {
         "description": "Desired output resolution for a local generation. The backend corrects it to the\nnearest valid size (snapped down to a multiple of 32, never above the source).",
         "properties": {
@@ -4463,7 +4592,9 @@
                   "gemma-3-12b-it-qat-q4_0-unquantized",
                   "gemma4-12b-with-proj-ltx-2.5",
                   "gemma-4-e2b-it",
-                  "z-image-turbo"
+                  "z-image-turbo",
+                  "kokoro-82m-onnx",
+                  "kokoro-82m-voices"
                 ],
                 "type": "string"
               },
@@ -4502,7 +4633,9 @@
                   "gemma-3-12b-it-qat-q4_0-unquantized",
                   "gemma4-12b-with-proj-ltx-2.5",
                   "gemma-4-e2b-it",
-                  "z-image-turbo"
+                  "z-image-turbo",
+                  "kokoro-82m-onnx",
+                  "kokoro-82m-voices"
                 ],
                 "type": "string"
               },
@@ -4549,7 +4682,9 @@
                   "gemma-3-12b-it-qat-q4_0-unquantized",
                   "gemma4-12b-with-proj-ltx-2.5",
                   "gemma-4-e2b-it",
-                  "z-image-turbo"
+                  "z-image-turbo",
+                  "kokoro-82m-onnx",
+                  "kokoro-82m-voices"
                 ],
                 "type": "string"
               },
@@ -6642,6 +6777,98 @@
         "summary": "Route List Gemini Models",
         "tags": [
           "settings"
+        ]
+      }
+    },
+    "/api/speech/synthesize": {
+      "post": {
+        "operationId": "route_speech_synthesize_api_speech_synthesize_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SynthesizeSpeechRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SynthesizeSpeechResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Route Speech Synthesize",
+        "tags": [
+          "speech"
+        ]
+      }
+    },
+    "/api/speech/voices": {
+      "get": {
+        "operationId": "route_speech_voices_api_speech_voices_get",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpeechVoicesResponse"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Route Speech Voices",
+        "tags": [
+          "speech"
         ]
       }
     },

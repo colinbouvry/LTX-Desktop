@@ -34,6 +34,8 @@ ModelCheckpointID = Literal[
     "gemma4-12b-with-proj-ltx-2.5",
     "gemma-4-e2b-it",
     "z-image-turbo",
+    "kokoro-82m-onnx",
+    "kokoro-82m-voices",
 ]
 LTXLocalModelId = Literal[
     "ltx-2.5-22b-distilled",
@@ -412,6 +414,37 @@ class HdrConvertCancelledResponse(BaseModel):
 
 
 HdrConvertResponse = HdrConvertCompleteResponse | HdrConvertCancelledResponse
+
+
+class SynthesizeSpeechRequest(BaseModel):
+    """Synthesize a voiceover line locally, to feed audio-to-video or the timeline."""
+
+    text: str = Field(min_length=1, max_length=5000)
+    # A Kokoro voice name (e.g. "af_heart", "ff_siwis"). Its first letter selects the
+    # language, so there is no separate language field to contradict it.
+    voice: str
+    speed: float = Field(default=1.0, ge=0.5, le=2.0)
+
+
+class SynthesizeSpeechResponse(BaseModel):
+    audio_path: str
+    # Measured from the written file, not estimated: A2V needs the real length to pick
+    # a frame count that matches the speech.
+    duration: float
+    sample_rate: int
+    voice: str
+
+
+class SpeechVoice(BaseModel):
+    id: str
+    # espeak-ng code derived from the voice name, surfaced so the UI can group by language.
+    language: str
+
+
+class SpeechVoicesResponse(BaseModel):
+    voices: list[SpeechVoice]
+    # False until both Kokoro files are on disk; the UI offers the download instead.
+    available: bool
 
 
 class OutputGenerationParams(BaseModel):

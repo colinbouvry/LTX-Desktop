@@ -98,6 +98,7 @@ def test_state(tmp_path: Path, fake_services: FakeServices):
         a2v_pipeline_class=type(fake_services.a2v_pipeline),
         retake_pipeline_class=type(fake_services.retake_pipeline),
         prompt_enhancer_pipeline_class=type(fake_services.prompt_enhancer_pipeline),
+        tts_pipeline_class=type(fake_services.tts_pipeline),
     )
 
     handler = build_initial_state(
@@ -235,6 +236,19 @@ def create_fake_hdr_files(test_state):
 
     def _create():
         for cp_id in ("ltx-2.3-22b-ic-lora-hdr", "ltx-2.3-22b-ic-lora-hdr-scene-emb"):
+            path = _test_model_path(test_state, cp_id)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"\x00" * 1024)
+
+    return _create
+
+
+@pytest.fixture
+def create_fake_tts_files(test_state):
+    """Kokoro needs both files on disk: the model and its voices bundle."""
+
+    def _create():
+        for cp_id in ("kokoro-82m-onnx", "kokoro-82m-voices"):
             path = _test_model_path(test_state, cp_id)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"\x00" * 1024)

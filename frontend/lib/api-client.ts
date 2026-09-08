@@ -393,6 +393,10 @@ export class ApiClient {
 
   static convertToHdr = makeEndpointClient('/api/hdr/convert', 'post')
 
+  static getSpeechVoices = makeEndpointClient('/api/speech/voices', 'get')
+
+  static synthesizeSpeech = makeEndpointClient('/api/speech/synthesize', 'post')
+
   static startHuggingFaceLogin = makeEndpointClient('/api/auth/huggingface/login', 'post')
 
   static getHuggingFaceAuthStatus = makeEndpointClient('/api/auth/huggingface/status', 'get')

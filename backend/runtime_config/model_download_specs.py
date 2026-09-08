@@ -396,6 +396,27 @@ def get_model_cp_spec(cp_id: ModelCheckpointID) -> ModelCheckpointSpec:
                 repo_id="google/gemma-4-E2B-it",
                 description="Gemma 4 E2B instruct prompt enhancer (folder)",
             )
+        case "kokoro-82m-onnx":
+            return ModelCheckpointSpec(
+                # Kokoro-82M exported to ONNX. Byte-identical to the upstream
+                # kokoro-onnx release asset; mirrored on HF so it comes down the same
+                # hf_hub_download path as every other checkpoint.
+                relative_path=Path("tts") / "kokoro-v1.0.onnx",
+                expected_size_bytes=325_532_387,
+                is_folder=False,
+                repo_id="fastrtc/kokoro-onnx",
+                description="Kokoro TTS model",
+            )
+        case "kokoro-82m-voices":
+            return ModelCheckpointSpec(
+                # One npz holding all 54 voice styles. Useless without the model above,
+                # and the loader raises on a missing file rather than degrading.
+                relative_path=Path("tts") / "voices-v1.0.bin",
+                expected_size_bytes=28_214_398,
+                is_folder=False,
+                repo_id="fastrtc/kokoro-onnx",
+                description="Kokoro TTS voices",
+            )
         case "z-image-turbo":
             return ModelCheckpointSpec(
                 relative_path=Path("Z-Image-Turbo"),

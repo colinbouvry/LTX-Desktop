@@ -21,6 +21,7 @@ from handlers import (
     RetakeHandler,
     ExtendHandler,
     HdrHandler,
+    TtsHandler,
     OutputsHandler,
     RuntimePolicyHandler,
     SettingsHandler,
@@ -45,6 +46,7 @@ from services.interfaces import (
     RetakePipeline,
     TaskRunner,
     TextEncoder,
+    TtsPipeline,
     VideoProcessor,
 )
 from services.hdr_pipeline.ltx_hdr_pipeline import LTXHdrPipeline
@@ -80,6 +82,7 @@ class AppHandler:
         a2v_pipeline_class: type[A2VPipeline],
         retake_pipeline_class: type[RetakePipeline],
         prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline],
+        tts_pipeline_class: type[TtsPipeline],
     ) -> None:
         self.config = config
 
@@ -102,6 +105,7 @@ class AppHandler:
         self.a2v_pipeline_class = a2v_pipeline_class
         self.retake_pipeline_class = retake_pipeline_class
         self.prompt_enhancer_pipeline_class = prompt_enhancer_pipeline_class
+        self.tts_pipeline_class = tts_pipeline_class
 
         self._lock = threading.RLock()
 
@@ -235,6 +239,13 @@ class AppHandler:
             config=config,
         )
 
+        self.tts = TtsHandler(
+            state=self.state,
+            lock=self._lock,
+            tts_pipeline_class=tts_pipeline_class,
+            config=config,
+        )
+
         self.suggest_gap_prompt = SuggestGapPromptHandler(
             state=self.state,
             lock=self._lock,
@@ -305,6 +316,7 @@ class ServiceBundle:
     a2v_pipeline_class: type[A2VPipeline]
     retake_pipeline_class: type[RetakePipeline]
     prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline]
+    tts_pipeline_class: type[TtsPipeline]
 
 
 def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
@@ -329,6 +341,7 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
     from services.text_encoder.ltx_text_encoder import LTXTextEncoder
     from services.video_processor.video_processor_impl import VideoProcessorImpl
     from services.lora_catalog import FileLoraCatalogProvider
+    from services.tts_pipeline.kokoro_tts_pipeline import KokoroTtsPipeline
 
     http = HTTPClientImpl()
 
@@ -359,6 +372,7 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
         a2v_pipeline_class=LTXa2vPipeline,
         retake_pipeline_class=LTXRetakePipeline,
         prompt_enhancer_pipeline_class=LtxPromptEnhancerPipeline,
+        tts_pipeline_class=KokoroTtsPipeline,
     )
 
 
@@ -392,4 +406,5 @@ def build_initial_state(
         a2v_pipeline_class=bundle.a2v_pipeline_class,
         retake_pipeline_class=bundle.retake_pipeline_class,
         prompt_enhancer_pipeline_class=bundle.prompt_enhancer_pipeline_class,
+        tts_pipeline_class=bundle.tts_pipeline_class,
     )

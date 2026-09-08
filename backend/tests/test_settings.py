@@ -268,6 +268,7 @@ class TestModelsDirAdminGuard:
             a2v_pipeline_class=type(fake_services.a2v_pipeline),
             retake_pipeline_class=type(fake_services.retake_pipeline),
             prompt_enhancer_pipeline_class=type(fake_services.prompt_enhancer_pipeline),
+            tts_pipeline_class=type(fake_services.tts_pipeline),
         )
         loaded = build_initial_state(test_state.config, default_app_settings.model_copy(deep=True), service_bundle=bundle)
         assert loaded.state.app_settings.models_dir == "/tmp/persisted-models"
@@ -298,6 +299,7 @@ class TestSettingsPersistence:
             a2v_pipeline_class=type(fake_services.a2v_pipeline),
             retake_pipeline_class=type(fake_services.retake_pipeline),
             prompt_enhancer_pipeline_class=type(fake_services.prompt_enhancer_pipeline),
+            tts_pipeline_class=type(fake_services.tts_pipeline),
         )
         return build_initial_state(test_state.config, default_app_settings.model_copy(deep=True), service_bundle=bundle)
 

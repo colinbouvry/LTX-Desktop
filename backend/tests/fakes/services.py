@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import Any, ClassVar
 import threading
 import time
+import wave
 
 from PIL import Image
 from frame_math import AutoDurationSpec
@@ -27,7 +28,7 @@ from api_types import (
     RetakeMode,
     VideoCameraMotion,
 )
-from services.interfaces import VideoInfoPayload
+from services.interfaces import SynthesizedSpeech, VideoInfoPayload
 from services.ltx_api_client.ltx_api_client import LTXRetakeResult
 from tests.fakes.fake_gpu_info import FakeGpuInfo
 
@@ -1200,6 +1201,61 @@ class FakeHdrPipeline:
         return output_path
 
 
+class FakeTtsPipeline:
+    """Writes a silent wav of a plausible length instead of running Kokoro."""
+
+    _singleton: "FakeTtsPipeline | None" = None
+
+    # Roughly conversational pace, so a test can assert that duration tracks text length
+    # without asserting on a synthesizer's exact timing.
+    _SECONDS_PER_CHAR = 0.06
+    _SAMPLE_RATE = 24000
+
+    def __init__(self) -> None:
+        self.synthesized: list[dict[str, object]] = []
+        self.available_voices: list[str] = ["af_heart", "am_puck", "ff_siwis", "bf_emma"]
+        self.create_calls: list[tuple[str, str]] = []
+
+    @classmethod
+    def bind_singleton(cls, pipeline: "FakeTtsPipeline") -> None:
+        cls._singleton = pipeline
+
+    @staticmethod
+    def create(model_path: str, voices_path: str) -> "FakeTtsPipeline":
+        pipeline = FakeTtsPipeline._singleton
+        if pipeline is None:
+            raise RuntimeError("FakeTtsPipeline singleton is not bound")
+        # Recorded so a test can assert both files were resolved: the voices file is as
+        # required as the model and the real loader raises when it is missing.
+        pipeline.create_calls.append((model_path, voices_path))
+        return pipeline
+
+    def voices(self) -> list[str]:
+        return sorted(self.available_voices)
+
+    def synthesize(
+        self,
+        text: str,
+        output_path: str,
+        *,
+        voice: str,
+        speed: float,
+    ) -> SynthesizedSpeech:
+        duration = max(0.1, len(text) * self._SECONDS_PER_CHAR / speed)
+        path = Path(output_path)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        with wave.open(str(path), "wb") as handle:
+            handle.setnchannels(1)
+            handle.setsampwidth(2)
+            handle.setframerate(self._SAMPLE_RATE)
+            handle.writeframes(bytes(2 * int(duration * self._SAMPLE_RATE)))
+        self.synthesized.append(
+            {"text": text, "voice": voice, "speed": speed, "path": output_path}
+        )
+        return SynthesizedSpeech(
+            path=output_path, duration=duration, sample_rate=self._SAMPLE_RATE
+        )
+
 @dataclass
 class FakeServices:
     http: FakeHTTPClient = field(default_factory=FakeHTTPClient)
@@ -1221,6 +1277,7 @@ class FakeServices:
     retake_pipeline: FakeRetakePipeline = field(default_factory=FakeRetakePipeline)
     prompt_enhancer_pipeline: FakePromptEnhancerPipeline = field(default_factory=FakePromptEnhancerPipeline)
     hdr_pipeline: FakeHdrPipeline = field(default_factory=FakeHdrPipeline)
+    tts_pipeline: FakeTtsPipeline = field(default_factory=FakeTtsPipeline)
 
     def __post_init__(self) -> None:
         FakeFastVideoPipeline.bind_singleton(self.fast_video_pipeline)
@@ -1232,3 +1289,4 @@ class FakeServices:
         FakeRetakePipeline.bind_singleton(self.retake_pipeline)
         FakeHdrPipeline.bind_singleton(self.hdr_pipeline)
         FakePromptEnhancerPipeline.bind_singleton(self.prompt_enhancer_pipeline)
+        FakeTtsPipeline.bind_singleton(self.tts_pipeline)

@@ -58,6 +58,7 @@ import { RetakePanel } from '../components/RetakePanel'
 import { ExtendPanel } from '../components/ExtendPanel'
 import { KeyframePreview } from '../components/KeyframePreview'
 import { MultiKeyframePanel } from '../components/MultiKeyframePanel'
+import { SpeechPanel } from '../components/SpeechPanel'
 import { ICLoraPanel, CONDITIONING_TYPES } from '../components/ICLoraPanel'
 import type { OutpaintPads } from '../components/OutpaintCanvasEditor'
 import { LoraLibraryModal } from '../components/LoraLibraryModal'
@@ -950,6 +951,11 @@ function PromptBar({
               className="hidden"
             />
           </div>
+        )}
+
+        {/* Speech: synthesize a voiceover line locally and attach it as the A2V audio */}
+        {genSpaceUsesAudioInput(mode) && !isRetake && !isIcLora && (
+          <SpeechPanel onAudioReady={onInputAudioChange} />
         )}
 
         {/* Prompt input - fills remaining width and grows with the panel */}
