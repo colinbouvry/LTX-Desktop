@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import torch
 
+from services.a2v_pipeline.a2v_audio import match_audio_channels
 from services.ltx_pipeline_common import offload_mode_for_prefetch_count
 from services.services_utils import AudioOrNone, TilingConfigType
 
@@ -164,6 +165,11 @@ class DistilledA2VPipeline:
         # Audio encode.
         decoded_audio = decode_audio_from_file(audio_path, self.device, audio_start_time, audio_max_duration)
         assert decoded_audio is not None, "Audio file contains no audio stream"
+        # Two consumers need stereo and neither says so until far too late: the audio VAE's
+        # first conv (in_channels=2) fails on a one-plane spectrogram, and the muxer at the
+        # end of generate() asserts (2, N) after the whole denoise has run. A mono wav --
+        # a synthesized line, a voice memo -- used to hit one or the other. Upmixed once, here.
+        decoded_audio = match_audio_channels(decoded_audio, 2)
         encoded_audio_latent = self.audio_conditioner(
             lambda enc: vae_encode_audio(decoded_audio, cast(Any, enc), None)
         )

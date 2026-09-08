@@ -921,7 +921,7 @@ function PromptBar({
         {/* Audio drop zone — A2V is mutually exclusive with multi-keyframe */}
         {genSpaceUsesAudioInput(mode) && !isRetake && !isIcLora && (
           <div
-            className={`relative w-10 h-10 mt-2 self-start rounded-lg border-2 border-dashed transition-colors flex items-center justify-center flex-shrink-0 cursor-pointer ${
+            className={`relative w-10 h-10 mt-2 mr-2 self-start rounded-lg border-2 border-dashed transition-colors flex items-center justify-center flex-shrink-0 cursor-pointer ${
               isAudioDragOver ? 'border-emerald-500 bg-emerald-500/10' : inputAudio ? 'border-emerald-600' : 'border-zinc-700 hover:border-zinc-500'
             }`}
             onDragOver={(e) => { e.preventDefault(); setIsAudioDragOver(true) }}
