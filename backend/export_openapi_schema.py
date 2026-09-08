@@ -74,6 +74,7 @@ def _build_schema() -> dict[str, object]:
             retake_pipeline_class=cast(Any, type(fake.retake_pipeline)),
             prompt_enhancer_pipeline_class=cast(Any, type(fake.prompt_enhancer_pipeline)),
             tts_pipeline_class=cast(Any, type(fake.tts_pipeline)),
+            pocket_tts_pipeline_class=cast(Any, type(fake.pocket_tts_pipeline)),
         )
 
         handler = build_initial_state(config, AppSettings(), service_bundle=bundle)

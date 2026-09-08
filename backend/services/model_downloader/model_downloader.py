@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Protocol
 
@@ -23,4 +23,5 @@ class ModelDownloader(Protocol):
         local_dir: str,
         token: str | None,
         on_progress: Callable[[int], None] | None = None,
+        allow_patterns: Sequence[str] | None = None,
     ) -> Path: ...

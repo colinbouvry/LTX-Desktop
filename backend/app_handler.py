@@ -46,7 +46,8 @@ from services.interfaces import (
     RetakePipeline,
     TaskRunner,
     TextEncoder,
-    TtsPipeline,
+    KokoroTtsLoader,
+    PocketTtsLoader,
     VideoProcessor,
 )
 from services.hdr_pipeline.ltx_hdr_pipeline import LTXHdrPipeline
@@ -82,7 +83,8 @@ class AppHandler:
         a2v_pipeline_class: type[A2VPipeline],
         retake_pipeline_class: type[RetakePipeline],
         prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline],
-        tts_pipeline_class: type[TtsPipeline],
+        tts_pipeline_class: type[KokoroTtsLoader],
+        pocket_tts_pipeline_class: type[PocketTtsLoader],
     ) -> None:
         self.config = config
 
@@ -106,6 +108,7 @@ class AppHandler:
         self.retake_pipeline_class = retake_pipeline_class
         self.prompt_enhancer_pipeline_class = prompt_enhancer_pipeline_class
         self.tts_pipeline_class = tts_pipeline_class
+        self.pocket_tts_pipeline_class = pocket_tts_pipeline_class
 
         self._lock = threading.RLock()
 
@@ -243,6 +246,7 @@ class AppHandler:
             state=self.state,
             lock=self._lock,
             tts_pipeline_class=tts_pipeline_class,
+            pocket_tts_pipeline_class=pocket_tts_pipeline_class,
             config=config,
         )
 
@@ -316,7 +320,8 @@ class ServiceBundle:
     a2v_pipeline_class: type[A2VPipeline]
     retake_pipeline_class: type[RetakePipeline]
     prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline]
-    tts_pipeline_class: type[TtsPipeline]
+    tts_pipeline_class: type[KokoroTtsLoader]
+    pocket_tts_pipeline_class: type[PocketTtsLoader]
 
 
 def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
@@ -342,6 +347,7 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
     from services.video_processor.video_processor_impl import VideoProcessorImpl
     from services.lora_catalog import FileLoraCatalogProvider
     from services.tts_pipeline.kokoro_tts_pipeline import KokoroTtsPipeline
+    from services.tts_pipeline.pocket_tts_pipeline import PocketTtsPipeline
 
     http = HTTPClientImpl()
 
@@ -373,6 +379,7 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
         retake_pipeline_class=LTXRetakePipeline,
         prompt_enhancer_pipeline_class=LtxPromptEnhancerPipeline,
         tts_pipeline_class=KokoroTtsPipeline,
+        pocket_tts_pipeline_class=PocketTtsPipeline,
     )
 
 
@@ -407,4 +414,5 @@ def build_initial_state(
         retake_pipeline_class=bundle.retake_pipeline_class,
         prompt_enhancer_pipeline_class=bundle.prompt_enhancer_pipeline_class,
         tts_pipeline_class=bundle.tts_pipeline_class,
+        pocket_tts_pipeline_class=bundle.pocket_tts_pipeline_class,
     )

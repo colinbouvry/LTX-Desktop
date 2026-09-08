@@ -22,7 +22,13 @@ from services.prompt_enhancer_pipeline.prompt_enhancer_pipeline import PromptEnh
 from services.services_utils import JSONScalar, JSONValue
 from services.task_runner.task_runner import TaskRunner
 from services.text_encoder.text_encoder import TextEncoder
-from services.tts_pipeline.tts_pipeline import SynthesizedSpeech, TtsPipeline
+from services.tts_pipeline.tts_pipeline import (
+    KokoroTtsLoader,
+    PocketTtsLoader,
+    SynthesizedSpeech,
+    TtsPipeline,
+    TtsVoice,
+)
 from services.video_processor.video_processor import VideoInfoPayload, VideoProcessor
 
 VideoPipelineModelType = Literal["fast"]
@@ -54,5 +60,8 @@ __all__ = [
     "TextEncoder",
     "PromptEnhancerPipeline",
     "TtsPipeline",
+    "TtsVoice",
+    "KokoroTtsLoader",
+    "PocketTtsLoader",
     "SynthesizedSpeech",
 ]

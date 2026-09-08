@@ -1,21 +1,19 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react'
 import { AudioLines, Download, Loader2 } from 'lucide-react'
-import { ApiClient, type ApiRequestBodyOf, type ApiSuccessOf } from '../lib/api-client'
+import { ApiClient, type ApiSuccessOf } from '../lib/api-client'
 import { formatBytes } from '../lib/format'
 import { logger } from '../lib/logger'
 import { Select } from './ui/select'
 import { Textarea } from './ui/textarea'
 
-type SpeechVoice = ApiSuccessOf<'getSpeechVoices'>['voices'][number]
+type SpeechVoicesResponse = ApiSuccessOf<'getSpeechVoices'>
+type SpeechVoice = SpeechVoicesResponse['voices'][number]
+type SpeechEngine = SpeechVoicesResponse['engines'][number]
+type EngineId = SpeechEngine['id']
 type DownloadProgress = ApiSuccessOf<'getModelDownloadProgress'>
-type StartModelDownloadBody = NonNullable<ApiRequestBodyOf<'startModelDownload'>>
-type ModelCheckpointID = NonNullable<StartModelDownloadBody['cp_ids']>[number]
 
-// Both files or nothing: the backend loader raises on a missing one rather than degrading.
-const SPEECH_CP_IDS: ModelCheckpointID[] = ['kokoro-82m-onnx', 'kokoro-82m-voices']
-
-// Backend ships espeak-ng codes derived from the voice name; the wording lives here so it
-// can iterate without a backend deploy.
+// Backend ships espeak-ng style codes; the wording lives here so it can iterate without
+// a backend deploy.
 const LANGUAGE_LABELS: Record<string, string> = {
   'en-us': 'English (US)',
   'en-gb': 'English (UK)',
@@ -32,8 +30,12 @@ const SPEED_OPTIONS = [0.8, 0.9, 1.0, 1.1, 1.2] as const
 const TEXT_MAX_CHARS = 5000
 
 // Kokoro voice ids are `<lang><gender>_<name>` (e.g. "af_heart"): the gender letter is
-// the only cue a user has when picking among names like Alloy, Kore or Fenrir.
+// the only cue a user has when picking among names like Alloy, Kore or Fenrir. Pocket
+// voices are plain first names and are shown as such.
 function voiceLabel(voice: SpeechVoice): string {
+  if (voice.engine !== 'kokoro') {
+    return voice.id.charAt(0).toUpperCase() + voice.id.slice(1).replace(/_/g, ' ')
+  }
   const [prefix = '', rawName = voice.id] = voice.id.split('_', 2)
   const name = rawName.charAt(0).toUpperCase() + rawName.slice(1)
   const gender = prefix.charAt(1) === 'f' ? 'female' : prefix.charAt(1) === 'm' ? 'male' : null
@@ -50,61 +52,84 @@ function groupByLanguage(voices: readonly SpeechVoice[]): Array<[string, SpeechV
   return [...groups.entries()]
 }
 
-type VoicesState =
+type CatalogState =
   | { kind: 'idle' }
   | { kind: 'loading' }
-  | { kind: 'missing'; sizeBytes: number | null }
-  | { kind: 'ready'; voices: SpeechVoice[] }
+  | { kind: 'ready'; voices: SpeechVoice[]; engines: SpeechEngine[]; defaultEngine: EngineId }
   | { kind: 'failed'; message: string }
 
 // Microphone-style button next to the A2V audio drop zone → popover that synthesizes a
-// voiceover line locally (Kokoro on the CPU, so it never waits on the GPU slot) and hands
-// the resulting wav path back to be attached exactly as a dropped file would be. Same
-// native-popover mechanics as LoraInfoPopover: top layer, ESC + click-outside dismiss.
+// voiceover line locally on the CPU (Pocket TTS by default, Kokoro as the lighter
+// engine) and hands the resulting wav path back to be attached exactly as a dropped
+// file would be. Same native-popover mechanics as LoraInfoPopover: top layer, ESC +
+// click-outside dismiss.
 export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => void }) {
   const id = useId()
   const btnRef = useRef<HTMLButtonElement>(null)
   const popRef = useRef<HTMLDivElement>(null)
 
-  const [voicesState, setVoicesState] = useState<VoicesState>({ kind: 'idle' })
+  const [catalog, setCatalog] = useState<CatalogState>({ kind: 'idle' })
+  const [engineId, setEngineId] = useState<EngineId | null>(null)
+  const [engineSizes, setEngineSizes] = useState<Partial<Record<EngineId, number>>>({})
   const [text, setText] = useState('')
   const [voice, setVoice] = useState<string>('')
   const [speed, setSpeed] = useState<number>(1.0)
   const [isSynthesizing, setIsSynthesizing] = useState(false)
   const [synthError, setSynthError] = useState<string | null>(null)
-  const [lastDuration, setLastDuration] = useState<number | null>(null)
+  const [lastClip, setLastClip] = useState<{ duration: number; engine: string } | null>(null)
 
   const [downloadSessionId, setDownloadSessionId] = useState<string | null>(null)
+  const [downloadingEngine, setDownloadingEngine] = useState<EngineId | null>(null)
   const [downloadProgress, setDownloadProgress] = useState<DownloadProgress | null>(null)
   const [downloadError, setDownloadError] = useState<string | null>(null)
 
-  const loadVoices = useCallback(async () => {
-    setVoicesState({ kind: 'loading' })
+  const loadCatalog = useCallback(async () => {
+    setCatalog({ kind: 'loading' })
     const result = await ApiClient.getSpeechVoices()
     if (!result.ok) {
-      setVoicesState({ kind: 'failed', message: result.error.message })
+      setCatalog({ kind: 'failed', message: result.error.message })
       return
     }
-    if (!result.data.available) {
-      // Real size from the checkpoint specs rather than a number copied into the UI that
-      // would drift the day the model file changes.
-      const described = await ApiClient.describeCheckpoints({ cp_ids: SPEECH_CP_IDS })
-      const sizeBytes = described.ok
-        ? described.data.checkpoints.reduce((sum, cp) => sum + cp.size_bytes, 0)
-        : null
-      setVoicesState({ kind: 'missing', sizeBytes })
-      return
+    const { voices, engines, default_engine: defaultEngine } = result.data
+    setCatalog({ kind: 'ready', voices, engines, defaultEngine })
+    // The default engine is the one to offer, installed or not: an engine that is not
+    // there yet shows its download instead of quietly falling back to another one.
+    setEngineId((current) => current ?? defaultEngine)
+
+    // Real sizes from the checkpoint specs rather than numbers copied into the UI that
+    // would drift the day a model file changes.
+    const missing = engines.filter((e) => !e.available)
+    if (missing.length > 0) {
+      const described = await ApiClient.describeCheckpoints({
+        cp_ids: missing.flatMap((e) => e.cp_ids),
+      })
+      if (described.ok) {
+        const sizeById = new Map(described.data.checkpoints.map((cp) => [cp.cp_id, cp.size_bytes]))
+        const sizes: Partial<Record<EngineId, number>> = {}
+        for (const e of missing) {
+          sizes[e.id] = e.cp_ids.reduce((sum, cp) => sum + (sizeById.get(cp) ?? 0), 0)
+        }
+        setEngineSizes(sizes)
+      }
     }
-    const voices = result.data.voices
-    setVoicesState({ kind: 'ready', voices })
-    // Keep the user's pick across reopen; otherwise start on an American English female
-    // voice, which is where most people begin.
-    setVoice((current) =>
-      current && voices.some((v) => v.id === current)
-        ? current
-        : voices.find((v) => v.id === 'af_heart')?.id ?? voices[0]?.id ?? '',
-    )
   }, [])
+
+  const engines = catalog.kind === 'ready' ? catalog.engines : []
+  const engine = engines.find((e) => e.id === engineId) ?? null
+  const engineVoices = catalog.kind === 'ready' && engineId
+    ? catalog.voices.filter((v) => v.engine === engineId)
+    : []
+
+  // Keep the user's pick across reopen; otherwise start on the engine's first voice,
+  // preferring a French one — the default engine's pack is French.
+  useEffect(() => {
+    if (engineVoices.length === 0) return
+    setVoice((current) =>
+      current && engineVoices.some((v) => v.id === current)
+        ? current
+        : engineVoices.find((v) => v.language === 'fr-fr')?.id ?? engineVoices[0]?.id ?? '',
+    )
+  }, [engineVoices])
 
   // The popover is viewport-fixed in the top layer; anchor it above the trigger on open.
   const anchor = () => {
@@ -120,22 +145,24 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
 
   const handleOpen = () => {
     anchor()
-    // Re-check anything but a settled voice list: the model may have been downloaded
-    // from Settings since the panel last saw it missing.
-    if (voicesState.kind !== 'ready' && voicesState.kind !== 'loading' && downloadSessionId === null) {
-      void loadVoices()
+    // Re-check anything but a settled catalog with every engine installed: a pack may
+    // have been downloaded from Settings since the panel last looked.
+    const settled = catalog.kind === 'ready' && catalog.engines.every((e) => e.available)
+    if (!settled && catalog.kind !== 'loading' && downloadSessionId === null) {
+      void loadCatalog()
     }
   }
 
-  const startDownload = async () => {
+  const startDownload = async (target: SpeechEngine) => {
     setDownloadError(null)
     setDownloadProgress(null)
-    const result = await ApiClient.startModelDownload({ type: 'download', cp_ids: SPEECH_CP_IDS })
+    const result = await ApiClient.startModelDownload({ type: 'download', cp_ids: target.cp_ids })
     if (!result.ok) {
       setDownloadError(result.error.message)
       return
     }
     if (result.data.status === 'started') {
+      setDownloadingEngine(target.id)
       setDownloadSessionId(result.data.sessionId)
       return
     }
@@ -154,29 +181,31 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
       setDownloadProgress(progress)
       if (progress.status === 'error') {
         setDownloadSessionId(null)
+        setDownloadingEngine(null)
         setDownloadError(progress.error || 'Download failed.')
       } else if (progress.status === 'complete') {
         setDownloadSessionId(null)
-        void loadVoices()
+        setDownloadingEngine(null)
+        void loadCatalog()
       }
     }
     void poll()
     const interval = setInterval(poll, 500)
     return () => clearInterval(interval)
-  }, [downloadSessionId, loadVoices])
+  }, [downloadSessionId, loadCatalog])
 
   const synthesize = async () => {
     const trimmed = text.trim()
-    if (!trimmed || !voice) return
+    if (!trimmed || !voice || !engineId) return
     setIsSynthesizing(true)
     setSynthError(null)
-    const result = await ApiClient.synthesizeSpeech({ text: trimmed, voice, speed })
+    const result = await ApiClient.synthesizeSpeech({ text: trimmed, voice, speed, engine: engineId })
     setIsSynthesizing(false)
     if (!result.ok) {
       setSynthError(result.error.message)
       return
     }
-    setLastDuration(result.data.duration)
+    setLastClip({ duration: result.data.duration, engine: engine?.label ?? result.data.engine })
     onAudioReady(result.data.audio_path)
     // `hidePopover` is missing from @types/react 18.3's lib typings; guard rather than cast blind.
     const pop = popRef.current as (HTMLDivElement & { hidePopover?: () => void }) | null
@@ -187,9 +216,9 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
   const popoverAttrs = { popover: 'auto' } as unknown as React.HTMLAttributes<HTMLDivElement>
   const triggerAttrs = { popovertarget: id } as unknown as React.ButtonHTMLAttributes<HTMLButtonElement>
 
-  const downloading = downloadSessionId !== null
   const downloadPercent =
-    downloadProgress?.status === 'downloading' ? Math.round(downloadProgress.total_progress * 100) : 0
+    downloadProgress?.status === 'downloading' ? Math.round(downloadProgress.total_progress) : 0
+  const engineSize = engine ? engineSizes[engine.id] : undefined
 
   return (
     <>
@@ -212,25 +241,39 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
         aria-label="Generate speech"
         className="w-80 rounded-lg border border-zinc-700 bg-zinc-900 p-3 text-left text-white shadow-xl"
       >
-        <div className="mb-2 text-xs font-semibold text-white">Generate speech</div>
+        <div className="mb-2 flex items-center justify-between gap-2">
+          <div className="text-xs font-semibold text-white">Generate speech</div>
+          {engines.length > 1 && (
+            <Select
+              value={engineId ?? ''}
+              onChange={(e) => setEngineId(e.target.value as EngineId)}
+              className="h-7 w-40 py-0 text-xs"
+              aria-label="Speech engine"
+            >
+              {engines.map((e) => (
+                <option key={e.id} value={e.id}>{e.label}{e.available ? '' : ' (download)'}</option>
+              ))}
+            </Select>
+          )}
+        </div>
 
-        {voicesState.kind === 'loading' && (
+        {catalog.kind === 'loading' && (
           <div className="flex items-center gap-2 text-xs text-zinc-400">
             <Loader2 className="h-3.5 w-3.5 animate-spin" /> Loading voices…
           </div>
         )}
 
-        {voicesState.kind === 'failed' && (
-          <div className="text-xs text-red-400">{voicesState.message}</div>
+        {catalog.kind === 'failed' && (
+          <div className="text-xs text-red-400">{catalog.message}</div>
         )}
 
-        {voicesState.kind === 'missing' && (
+        {catalog.kind === 'ready' && engine && !engine.available && (
           <div className="flex flex-col gap-2">
             <p className="text-xs text-zinc-400">
-              Speech runs locally on the CPU. Download the voice model once
-              {voicesState.sizeBytes !== null ? ` (${formatBytes(voicesState.sizeBytes)})` : ''}.
+              {engine.label} runs locally on the CPU. Download its voices once
+              {engineSize !== undefined ? ` (${formatBytes(engineSize)})` : ''}.
             </p>
-            {downloading ? (
+            {downloadingEngine === engine.id ? (
               <div className="flex flex-col gap-1">
                 <div className="h-1.5 w-full overflow-hidden rounded bg-zinc-800">
                   <div className="h-full bg-emerald-500 transition-[width]" style={{ width: `${downloadPercent}%` }} />
@@ -240,17 +283,18 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
             ) : (
               <button
                 type="button"
-                onClick={() => { void startDownload() }}
-                className="inline-flex items-center justify-center gap-2 rounded-md bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 transition-colors hover:bg-zinc-700 hover:text-white"
+                onClick={() => { void startDownload(engine) }}
+                disabled={downloadSessionId !== null}
+                className="inline-flex items-center justify-center gap-2 rounded-md bg-zinc-800 px-3 py-1.5 text-sm text-zinc-300 transition-colors hover:bg-zinc-700 hover:text-white disabled:cursor-default disabled:text-zinc-500"
               >
-                <Download className="h-4 w-4" /> Download voice model
+                <Download className="h-4 w-4" /> Download {engine.label}
               </button>
             )}
             {downloadError && <div className="text-xs text-red-400">{downloadError}</div>}
           </div>
         )}
 
-        {voicesState.kind === 'ready' && (
+        {catalog.kind === 'ready' && engine && engine.available && (
           <div className="flex flex-col gap-2">
             <Textarea
               value={text}
@@ -260,9 +304,9 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
               charCount={text.length}
               maxChars={TEXT_MAX_CHARS}
             />
-            <div className="grid grid-cols-[1fr_auto] gap-2">
-              <Select value={voice} onChange={(e) => setVoice(e.target.value)} className="h-9">
-                {groupByLanguage(voicesState.voices).map(([language, voices]) => (
+            <div className={engine.supports_speed ? 'grid grid-cols-[1fr_auto] gap-2' : 'grid grid-cols-1'}>
+              <Select value={voice} onChange={(e) => setVoice(e.target.value)} className="h-9" aria-label="Voice">
+                {groupByLanguage(engineVoices).map(([language, voices]) => (
                   <optgroup key={language} label={LANGUAGE_LABELS[language] ?? language}>
                     {voices.map((v) => (
                       <option key={v.id} value={v.id}>{voiceLabel(v)}</option>
@@ -270,11 +314,13 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
                   </optgroup>
                 ))}
               </Select>
-              <Select value={String(speed)} onChange={(e) => setSpeed(Number(e.target.value))} className="h-9 w-24">
-                {SPEED_OPTIONS.map((s) => (
-                  <option key={s} value={String(s)}>{s.toFixed(1)}×</option>
-                ))}
-              </Select>
+              {engine.supports_speed && (
+                <Select value={String(speed)} onChange={(e) => setSpeed(Number(e.target.value))} className="h-9 w-24" aria-label="Speed">
+                  {SPEED_OPTIONS.map((s) => (
+                    <option key={s} value={String(s)}>{s.toFixed(1)}×</option>
+                  ))}
+                </Select>
+              )}
             </div>
             <button
               type="button"
@@ -286,8 +332,10 @@ export function SpeechPanel({ onAudioReady }: { onAudioReady: (path: string) => 
               {isSynthesizing ? 'Generating…' : 'Generate & attach'}
             </button>
             {synthError && <div className="text-xs text-red-400">{synthError}</div>}
-            {lastDuration !== null && !synthError && (
-              <div className="text-[11px] text-zinc-500">Last clip: {lastDuration.toFixed(1)}s, attached as A2V audio.</div>
+            {lastClip && !synthError && (
+              <div className="text-[11px] text-zinc-500">
+                Last clip: {lastClip.duration.toFixed(1)}s ({lastClip.engine}), attached as A2V audio.
+              </div>
             )}
           </div>
         )}

@@ -52,6 +52,11 @@ dependencies = [
     # touches none of them. espeakng-loader ships the espeak-ng shared library, so
     # there is no system package to install on Windows.
     "kokoro-onnx>=0.6.1",
+    # Kyutai Pocket TTS: named voices per language, men and women, on the CPU. Torch
+    # based, but it asks only for torch>=2.5 with no upper bound, so the torch LTX
+    # ships satisfies it and uv adds exactly this one package. It pins torch to one
+    # thread at import; the pipeline restores the process value around that import.
+    "pocket-tts>=3.1.0",
     "opencv-python-headless>=4.8.0",
     "fastapi>=0.141.1",
     # FastAPI 0.129 pinned starlette<1; 0.141+ allows the 1.x line.

@@ -233,6 +233,7 @@ class DownloadHandler(StateHandlerBase):
                 local_dir=str(resolve_downloading_path(self.models_dir, cp_id)),
                 on_progress=progress_cb,
                 token=hf_token,
+                allow_patterns=spec.repo_allow_patterns,
             )
         else:
             staging_root = resolve_downloading_dir(self.models_dir)

@@ -36,6 +36,7 @@ ModelCheckpointID = Literal[
     "z-image-turbo",
     "kokoro-82m-onnx",
     "kokoro-82m-voices",
+    "pocket-tts-fr",
 ]
 LTXLocalModelId = Literal[
     "ltx-2.5-22b-distilled",
@@ -416,13 +417,19 @@ class HdrConvertCancelledResponse(BaseModel):
 HdrConvertResponse = HdrConvertCompleteResponse | HdrConvertCancelledResponse
 
 
+TtsEngineId = Literal["pocket-tts", "kokoro"]
+
+
 class SynthesizeSpeechRequest(BaseModel):
     """Synthesize a voiceover line locally, to feed audio-to-video or the timeline."""
 
     text: str = Field(min_length=1, max_length=5000)
-    # A Kokoro voice name (e.g. "af_heart", "ff_siwis"). Its first letter selects the
-    # language, so there is no separate language field to contradict it.
+    # A voice id as listed by GET /api/speech/voices for the chosen engine. Each voice
+    # carries its own language, so there is no separate language field to contradict it.
     voice: str
+    # Pocket TTS is the default: named French and English voices, men and women. Kokoro
+    # stays as the lighter engine. Engines that lack rate control ignore `speed`.
+    engine: TtsEngineId = "pocket-tts"
     speed: float = Field(default=1.0, ge=0.5, le=2.0)
 
 
@@ -433,18 +440,34 @@ class SynthesizeSpeechResponse(BaseModel):
     duration: float
     sample_rate: int
     voice: str
+    engine: TtsEngineId
 
 
 class SpeechVoice(BaseModel):
     id: str
-    # espeak-ng code derived from the voice name, surfaced so the UI can group by language.
+    # espeak-style code (en-us, fr-fr, ...), surfaced so the UI can group by language.
     language: str
+    engine: TtsEngineId
+
+
+class SpeechEngine(BaseModel):
+    id: TtsEngineId
+    label: str
+    # False until every checkpoint of the engine is on disk; the UI offers the download.
+    available: bool
+    default: bool
+    # What to hand /api/models/download to install this engine.
+    cp_ids: list[ModelCheckpointID]
+    supports_speed: bool
 
 
 class SpeechVoicesResponse(BaseModel):
+    # Voices of every installed engine; empty until one is downloaded.
     voices: list[SpeechVoice]
-    # False until both Kokoro files are on disk; the UI offers the download instead.
+    # True when the default engine is ready.
     available: bool
+    default_engine: TtsEngineId
+    engines: list[SpeechEngine]
 
 
 class OutputGenerationParams(BaseModel):

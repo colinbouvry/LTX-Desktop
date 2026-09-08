@@ -37,6 +37,16 @@ used by LTX Desktop.
   License: Apache License 2.0
   https://huggingface.co/hr16/yolox-onnx
 
+- **Kokoro-82M** (text-to-speech, ONNX export and voices via kokoro-onnx)
+  Copyright (c) hexgrad; ONNX packaging (c) thewh1teagle.
+  License: Apache License 2.0 (model), MIT (kokoro-onnx)
+  https://huggingface.co/hexgrad/Kokoro-82M
+
+- **Pocket TTS** (text-to-speech, language packs and voices)
+  Copyright (c) Kyutai.
+  License: Creative Commons Attribution 4.0 (CC BY 4.0)
+  https://huggingface.co/kyutai/pocket-tts
+
 ---
 
 ## Python Dependencies

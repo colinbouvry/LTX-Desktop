@@ -12,13 +12,13 @@ render for the GPU slot, so a voiceover can be written while a generation is in 
 from __future__ import annotations
 
 import logging
-import wave
 from pathlib import Path
 from typing import Any, cast
 
 import numpy as np
 
-from services.tts_pipeline.tts_pipeline import SynthesizedSpeech
+from services.tts_pipeline.pcm_wav import write_mono_pcm16
+from services.tts_pipeline.tts_pipeline import SynthesizedSpeech, TtsVoice
 
 logger = logging.getLogger(__name__)
 
@@ -64,8 +64,20 @@ class KokoroTtsPipeline:
         logger.info("[tts] Kokoro loaded from %s", Path(model_path).name)
         return KokoroTtsPipeline(kokoro, int(cast(int, SAMPLE_RATE)))
 
-    def voices(self) -> list[str]:
-        return sorted(cast(list[str], self._kokoro.get_voices()))
+    @staticmethod
+    def list_voices(voices_path: str) -> list[TtsVoice]:
+        # The voices file is a numpy archive keyed by voice name; reading its index
+        # needs neither the model nor an onnxruntime session.
+        archive = np.load(voices_path)
+        try:
+            names = sorted(str(k) for k in archive.files)
+        finally:
+            archive.close()
+        return [TtsVoice(id=n, language=language_for_voice(n)) for n in names]
+
+    def voices(self) -> list[TtsVoice]:
+        names = sorted(cast(list[str], self._kokoro.get_voices()))
+        return [TtsVoice(id=n, language=language_for_voice(n)) for n in names]
 
     def synthesize(
         self,
@@ -84,7 +96,7 @@ class KokoroTtsPipeline:
         )
         waveform = np.asarray(samples, dtype=np.float32)
         duration = float(len(waveform)) / float(sample_rate)
-        _write_wav(Path(output_path), waveform, int(sample_rate))
+        write_mono_pcm16(Path(output_path), waveform, int(sample_rate))
         logger.info(
             "[tts] %s (%s) %.2fs -> %s", voice, language, duration, Path(output_path).name
         )
@@ -92,18 +104,3 @@ class KokoroTtsPipeline:
             path=output_path, duration=duration, sample_rate=int(sample_rate)
         )
 
-
-def _write_wav(path: Path, waveform: "np.ndarray[Any, Any]", sample_rate: int) -> None:
-    """Write mono 16-bit PCM.
-
-    Kokoro peaks near but not at full scale, so this clips rather than normalizes: scaling
-    each clip to its own peak would make loudness drift between lines of the same voiceover.
-    """
-    path.parent.mkdir(parents=True, exist_ok=True)
-    clipped = np.clip(waveform, -1.0, 1.0)
-    pcm = (clipped * 32767.0).astype(np.int16)
-    with wave.open(str(path), "wb") as handle:
-        handle.setnchannels(1)
-        handle.setsampwidth(2)
-        handle.setframerate(sample_rate)
-        handle.writeframes(pcm.tobytes())

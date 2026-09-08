@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
@@ -28,7 +28,7 @@ from api_types import (
     RetakeMode,
     VideoCameraMotion,
 )
-from services.interfaces import SynthesizedSpeech, VideoInfoPayload
+from services.interfaces import SynthesizedSpeech, TtsVoice, VideoInfoPayload
 from services.ltx_api_client.ltx_api_client import LTXRetakeResult
 from tests.fakes.fake_gpu_info import FakeGpuInfo
 
@@ -422,6 +422,7 @@ class FakeModelDownloader:
         local_dir: str,
         token: str | None,
         on_progress: Callable[[int], None] | None = None,
+        allow_patterns: Sequence[str] | None = None,
     ) -> Path:
         self._raise_if_needed()
         self.calls.append(
@@ -430,6 +431,7 @@ class FakeModelDownloader:
                 "repo_id": repo_id,
                 "local_dir": local_dir,
                 "on_progress": on_progress,
+                "allow_patterns": list(allow_patterns) if allow_patterns else None,
             }
         )
 
@@ -1202,7 +1204,7 @@ class FakeHdrPipeline:
 
 
 class FakeTtsPipeline:
-    """Writes a silent wav of a plausible length instead of running Kokoro."""
+    """Kokoro stand-in: writes a silent wav of a plausible length instead of running ONNX."""
 
     _singleton: "FakeTtsPipeline | None" = None
 
@@ -1210,28 +1212,45 @@ class FakeTtsPipeline:
     # without asserting on a synthesizer's exact timing.
     _SECONDS_PER_CHAR = 0.06
     _SAMPLE_RATE = 24000
+    # The real engine derives the language from the voice name's first letter.
+    _LANGUAGES = {"a": "en-us", "b": "en-gb", "f": "fr-fr"}
 
     def __init__(self) -> None:
         self.synthesized: list[dict[str, object]] = []
         self.available_voices: list[str] = ["af_heart", "am_puck", "ff_siwis", "bf_emma"]
         self.create_calls: list[tuple[str, str]] = []
+        self.list_calls: list[str] = []
 
     @classmethod
     def bind_singleton(cls, pipeline: "FakeTtsPipeline") -> None:
         cls._singleton = pipeline
 
-    @staticmethod
-    def create(model_path: str, voices_path: str) -> "FakeTtsPipeline":
-        pipeline = FakeTtsPipeline._singleton
+    @classmethod
+    def _bound(cls) -> "FakeTtsPipeline":
+        pipeline = cls._singleton
         if pipeline is None:
             raise RuntimeError("FakeTtsPipeline singleton is not bound")
+        return pipeline
+
+    @staticmethod
+    def list_voices(voices_path: str) -> list[TtsVoice]:
+        pipeline = FakeTtsPipeline._bound()
+        pipeline.list_calls.append(voices_path)
+        return pipeline.voices()
+
+    @staticmethod
+    def create(model_path: str, voices_path: str) -> "FakeTtsPipeline":
+        pipeline = FakeTtsPipeline._bound()
         # Recorded so a test can assert both files were resolved: the voices file is as
         # required as the model and the real loader raises when it is missing.
         pipeline.create_calls.append((model_path, voices_path))
         return pipeline
 
-    def voices(self) -> list[str]:
-        return sorted(self.available_voices)
+    def voices(self) -> list[TtsVoice]:
+        return [
+            TtsVoice(id=v, language=self._LANGUAGES.get(v[:1], "en-us"))
+            for v in sorted(self.available_voices)
+        ]
 
     def synthesize(
         self,
@@ -1242,19 +1261,83 @@ class FakeTtsPipeline:
         speed: float,
     ) -> SynthesizedSpeech:
         duration = max(0.1, len(text) * self._SECONDS_PER_CHAR / speed)
-        path = Path(output_path)
-        path.parent.mkdir(parents=True, exist_ok=True)
-        with wave.open(str(path), "wb") as handle:
-            handle.setnchannels(1)
-            handle.setsampwidth(2)
-            handle.setframerate(self._SAMPLE_RATE)
-            handle.writeframes(bytes(2 * int(duration * self._SAMPLE_RATE)))
+        _write_silent_wav(Path(output_path), duration, self._SAMPLE_RATE)
         self.synthesized.append(
             {"text": text, "voice": voice, "speed": speed, "path": output_path}
         )
         return SynthesizedSpeech(
             path=output_path, duration=duration, sample_rate=self._SAMPLE_RATE
         )
+
+
+class FakePocketTtsPipeline:
+    """Pocket TTS stand-in: named French voices, no rate control."""
+
+    _singleton: "FakePocketTtsPipeline | None" = None
+
+    _SECONDS_PER_CHAR = 0.07
+    _SAMPLE_RATE = 24000
+
+    def __init__(self) -> None:
+        self.synthesized: list[dict[str, object]] = []
+        self.available_voices: list[str] = ["estelle", "eve", "george", "paul"]
+        self.language = "fr-fr"
+        self.create_calls: list[tuple[str, str]] = []
+        self.list_calls: list[tuple[str, str]] = []
+
+    @classmethod
+    def bind_singleton(cls, pipeline: "FakePocketTtsPipeline") -> None:
+        cls._singleton = pipeline
+
+    @classmethod
+    def _bound(cls) -> "FakePocketTtsPipeline":
+        pipeline = cls._singleton
+        if pipeline is None:
+            raise RuntimeError("FakePocketTtsPipeline singleton is not bound")
+        return pipeline
+
+    @staticmethod
+    def list_voices(pack_dir: str, language: str) -> list[TtsVoice]:
+        pipeline = FakePocketTtsPipeline._bound()
+        pipeline.list_calls.append((pack_dir, language))
+        return pipeline.voices()
+
+    @staticmethod
+    def create(pack_dir: str, language: str) -> "FakePocketTtsPipeline":
+        pipeline = FakePocketTtsPipeline._bound()
+        pipeline.create_calls.append((pack_dir, language))
+        return pipeline
+
+    def voices(self) -> list[TtsVoice]:
+        return [TtsVoice(id=v, language=self.language) for v in sorted(self.available_voices)]
+
+    def synthesize(
+        self,
+        text: str,
+        output_path: str,
+        *,
+        voice: str,
+        speed: float,
+    ) -> SynthesizedSpeech:
+        # Like the real engine, `speed` has no effect on the output.
+        duration = max(0.1, len(text) * self._SECONDS_PER_CHAR)
+        _write_silent_wav(Path(output_path), duration, self._SAMPLE_RATE)
+        self.synthesized.append(
+            {"text": text, "voice": voice, "speed": speed, "path": output_path}
+        )
+        return SynthesizedSpeech(
+            path=output_path, duration=duration, sample_rate=self._SAMPLE_RATE
+        )
+
+
+def _write_silent_wav(path: Path, duration: float, sample_rate: int) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(bytes(2 * int(duration * sample_rate)))
+
 
 @dataclass
 class FakeServices:
@@ -1278,6 +1361,7 @@ class FakeServices:
     prompt_enhancer_pipeline: FakePromptEnhancerPipeline = field(default_factory=FakePromptEnhancerPipeline)
     hdr_pipeline: FakeHdrPipeline = field(default_factory=FakeHdrPipeline)
     tts_pipeline: FakeTtsPipeline = field(default_factory=FakeTtsPipeline)
+    pocket_tts_pipeline: FakePocketTtsPipeline = field(default_factory=FakePocketTtsPipeline)
 
     def __post_init__(self) -> None:
         FakeFastVideoPipeline.bind_singleton(self.fast_video_pipeline)
@@ -1290,3 +1374,4 @@ class FakeServices:
         FakeHdrPipeline.bind_singleton(self.hdr_pipeline)
         FakePromptEnhancerPipeline.bind_singleton(self.prompt_enhancer_pipeline)
         FakeTtsPipeline.bind_singleton(self.tts_pipeline)
+        FakePocketTtsPipeline.bind_singleton(self.pocket_tts_pipeline)

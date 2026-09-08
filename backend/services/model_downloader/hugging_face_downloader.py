@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import contextlib
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from threading import Lock
 from typing import Any
@@ -99,8 +99,14 @@ class HuggingFaceDownloader:
         local_dir: str,
         token: str | None,
         on_progress: Callable[[int], None] | None = None,
+        allow_patterns: Sequence[str] | None = None,
     ) -> Path:
         ctx = _patch_download_progress(on_progress) if on_progress is not None else contextlib.nullcontext()
         with ctx:
-            path: str = snapshot_download(repo_id=repo_id, local_dir=local_dir, token=token)
+            path: str = snapshot_download(
+                repo_id=repo_id,
+                local_dir=local_dir,
+                token=token,
+                allow_patterns=list(allow_patterns) if allow_patterns else None,
+            )
         return Path(path)

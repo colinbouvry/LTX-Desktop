@@ -45,6 +45,9 @@ class ModelCheckpointSpec:
     repo_filename: str | None = None
     # Repo requires an accepted HF license + auth token; downloading signed out 401s.
     gated: bool = False
+    # Folder checkpoints only: restrict the snapshot to these glob patterns (relative to
+    # the repo root). None fetches the whole repo, as the LTX folder checkpoints do.
+    repo_allow_patterns: tuple[str, ...] | None = None
 
     @property
     def name(self) -> str:
@@ -416,6 +419,20 @@ def get_model_cp_spec(cp_id: ModelCheckpointID) -> ModelCheckpointSpec:
                 is_folder=False,
                 repo_id="fastrtc/kokoro-onnx",
                 description="Kokoro TTS voices",
+            )
+        case "pocket-tts-fr":
+            return ModelCheckpointSpec(
+                # Kyutai Pocket TTS, French 24-layer pack: weights, tokenizer and the 26
+                # voice states, kept in the repo's own layout under this folder. Filtered
+                # to the pack -- the repo also carries five other languages, some 5 GB a
+                # French install has no use for. The public no-cloning repo is ungated and
+                # byte-identical to the gated one for these files.
+                relative_path=Path("tts") / "pocket-tts-fr",
+                expected_size_bytes=1_336_317_921,
+                is_folder=True,
+                repo_id="kyutai/pocket-tts-without-voice-cloning",
+                description="Pocket TTS French voices",
+                repo_allow_patterns=("languages/french_24l/*", "languages/french_24l/embeddings/*"),
             )
         case "z-image-turbo":
             return ModelCheckpointSpec(

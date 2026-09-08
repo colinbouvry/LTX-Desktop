@@ -29,7 +29,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -382,7 +383,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -441,7 +443,8 @@
               "gemma-4-e2b-it",
               "z-image-turbo",
               "kokoro-82m-onnx",
-              "kokoro-82m-voices"
+              "kokoro-82m-voices",
+              "pocket-tts-fr"
             ],
             "title": "Cp Id",
             "type": "string"
@@ -509,7 +512,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -600,7 +604,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -634,7 +639,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -669,7 +675,8 @@
                   "gemma-4-e2b-it",
                   "z-image-turbo",
                   "kokoro-82m-onnx",
-                  "kokoro-82m-voices"
+                  "kokoro-82m-voices",
+                  "pocket-tts-fr"
                 ],
                 "type": "string"
               },
@@ -2522,7 +2529,8 @@
                   "gemma-4-e2b-it",
                   "z-image-turbo",
                   "kokoro-82m-onnx",
-                  "kokoro-82m-voices"
+                  "kokoro-82m-voices",
+                  "pocket-tts-fr"
                 ],
                 "type": "string"
               },
@@ -3255,7 +3263,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3289,7 +3298,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3337,7 +3347,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3407,7 +3418,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3451,7 +3463,8 @@
               "gemma-4-e2b-it",
               "z-image-turbo",
               "kokoro-82m-onnx",
-              "kokoro-82m-voices"
+              "kokoro-82m-voices",
+              "pocket-tts-fr"
             ],
             "title": "Model Cp",
             "type": "string"
@@ -3542,7 +3555,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3575,7 +3589,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3679,7 +3694,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -3719,7 +3735,8 @@
                 "gemma-4-e2b-it",
                 "z-image-turbo",
                 "kokoro-82m-onnx",
-                "kokoro-82m-voices"
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
               ],
               "type": "string"
             },
@@ -4353,8 +4370,88 @@
         "title": "SettingsResponse",
         "type": "object"
       },
+      "SpeechEngine": {
+        "properties": {
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "cp_ids": {
+            "items": {
+              "enum": [
+                "ltx-2.3-22b-distilled",
+                "ltx-2.3-22b-distilled-1.1",
+                "ltx-2.3-spatial-upscaler-x2-1.0",
+                "ltx-2.3-spatial-upscaler-x2-1.1",
+                "ltx-2.3-22b-ic-lora-union-control-ref0.5",
+                "ltx-2.5-22b-distilled",
+                "ltx-2.5-22b-dev",
+                "ltx-2.5-22b-distilled-lora",
+                "ltx-2.3-22b-ic-lora-hdr",
+                "ltx-2.3-22b-ic-lora-hdr-scene-emb",
+                "ltx-2.5-spatial-upscaler-x2-1.0",
+                "ltx-2.5-video-vae",
+                "ltx-2.5-video-vae-conv",
+                "ltx-2.5-audio-vae",
+                "ltx-2.5-duration-head",
+                "dpt-hybrid-midas",
+                "yolox-l-torchscript",
+                "dw-ll-ucoco-384-bs5",
+                "gemma-3-12b-it-qat-q4_0-unquantized",
+                "gemma4-12b-with-proj-ltx-2.5",
+                "gemma-4-e2b-it",
+                "z-image-turbo",
+                "kokoro-82m-onnx",
+                "kokoro-82m-voices",
+                "pocket-tts-fr"
+              ],
+              "type": "string"
+            },
+            "title": "Cp Ids",
+            "type": "array"
+          },
+          "default": {
+            "title": "Default",
+            "type": "boolean"
+          },
+          "id": {
+            "enum": [
+              "pocket-tts",
+              "kokoro"
+            ],
+            "title": "Id",
+            "type": "string"
+          },
+          "label": {
+            "title": "Label",
+            "type": "string"
+          },
+          "supports_speed": {
+            "title": "Supports Speed",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "label",
+          "available",
+          "default",
+          "cp_ids",
+          "supports_speed"
+        ],
+        "title": "SpeechEngine",
+        "type": "object"
+      },
       "SpeechVoice": {
         "properties": {
+          "engine": {
+            "enum": [
+              "pocket-tts",
+              "kokoro"
+            ],
+            "title": "Engine",
+            "type": "string"
+          },
           "id": {
             "title": "Id",
             "type": "string"
@@ -4366,7 +4463,8 @@
         },
         "required": [
           "id",
-          "language"
+          "language",
+          "engine"
         ],
         "title": "SpeechVoice",
         "type": "object"
@@ -4376,6 +4474,21 @@
           "available": {
             "title": "Available",
             "type": "boolean"
+          },
+          "default_engine": {
+            "enum": [
+              "pocket-tts",
+              "kokoro"
+            ],
+            "title": "Default Engine",
+            "type": "string"
+          },
+          "engines": {
+            "items": {
+              "$ref": "#/components/schemas/SpeechEngine"
+            },
+            "title": "Engines",
+            "type": "array"
           },
           "voices": {
             "items": {
@@ -4387,7 +4500,9 @@
         },
         "required": [
           "voices",
-          "available"
+          "available",
+          "default_engine",
+          "engines"
         ],
         "title": "SpeechVoicesResponse",
         "type": "object"
@@ -4491,6 +4606,15 @@
       "SynthesizeSpeechRequest": {
         "description": "Synthesize a voiceover line locally, to feed audio-to-video or the timeline.",
         "properties": {
+          "engine": {
+            "default": "pocket-tts",
+            "enum": [
+              "pocket-tts",
+              "kokoro"
+            ],
+            "title": "Engine",
+            "type": "string"
+          },
           "speed": {
             "default": 1.0,
             "maximum": 2.0,
@@ -4526,6 +4650,14 @@
             "title": "Duration",
             "type": "number"
           },
+          "engine": {
+            "enum": [
+              "pocket-tts",
+              "kokoro"
+            ],
+            "title": "Engine",
+            "type": "string"
+          },
           "sample_rate": {
             "title": "Sample Rate",
             "type": "integer"
@@ -4539,7 +4671,8 @@
           "audio_path",
           "duration",
           "sample_rate",
-          "voice"
+          "voice",
+          "engine"
         ],
         "title": "SynthesizeSpeechResponse",
         "type": "object"
@@ -4594,7 +4727,8 @@
                   "gemma-4-e2b-it",
                   "z-image-turbo",
                   "kokoro-82m-onnx",
-                  "kokoro-82m-voices"
+                  "kokoro-82m-voices",
+                  "pocket-tts-fr"
                 ],
                 "type": "string"
               },
@@ -4635,7 +4769,8 @@
                   "gemma-4-e2b-it",
                   "z-image-turbo",
                   "kokoro-82m-onnx",
-                  "kokoro-82m-voices"
+                  "kokoro-82m-voices",
+                  "pocket-tts-fr"
                 ],
                 "type": "string"
               },
@@ -4684,7 +4819,8 @@
                   "gemma-4-e2b-it",
                   "z-image-turbo",
                   "kokoro-82m-onnx",
-                  "kokoro-82m-voices"
+                  "kokoro-82m-voices",
+                  "pocket-tts-fr"
                 ],
                 "type": "string"
               },

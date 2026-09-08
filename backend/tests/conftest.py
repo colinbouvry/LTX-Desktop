@@ -99,6 +99,7 @@ def test_state(tmp_path: Path, fake_services: FakeServices):
         retake_pipeline_class=type(fake_services.retake_pipeline),
         prompt_enhancer_pipeline_class=type(fake_services.prompt_enhancer_pipeline),
         tts_pipeline_class=type(fake_services.tts_pipeline),
+        pocket_tts_pipeline_class=type(fake_services.pocket_tts_pipeline),
     )
 
     handler = build_initial_state(
@@ -252,6 +253,20 @@ def create_fake_tts_files(test_state):
             path = _test_model_path(test_state, cp_id)
             path.parent.mkdir(parents=True, exist_ok=True)
             path.write_bytes(b"\x00" * 1024)
+
+    return _create
+
+
+@pytest.fixture
+def create_fake_pocket_tts_files(test_state):
+    """The Pocket pack is a folder checkpoint keeping the repo layout: weights, tokenizer
+    and one voice state per file."""
+
+    def _create():
+        root = _test_model_path(test_state, "pocket-tts-fr") / "languages" / "french_24l"
+        (root / "embeddings").mkdir(parents=True, exist_ok=True)
+        for name in ("model.safetensors", "tokenizer.model", "embeddings/estelle.safetensors"):
+            (root / name).write_bytes(b"0" * 1024)
 
     return _create
 
