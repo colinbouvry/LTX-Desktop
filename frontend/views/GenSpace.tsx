@@ -984,8 +984,10 @@ function PromptBar({
 
       </div>
       
-      {/* Bottom row: Mode selector + Settings */}
-      <div className="flex flex-shrink-0 items-center gap-0.5 px-1.5 py-1.5 border-t border-zinc-800/60 text-xs text-zinc-400">
+      {/* Bottom row: Mode selector + Settings. Wraps: with a long model label and a LoRA
+          chip the chips outgrow the panel, and since it clips nothing the Generate button
+          used to hang out past its edge. */}
+      <div className="flex flex-wrap flex-shrink-0 items-center gap-x-0.5 gap-y-1 px-1.5 py-1.5 border-t border-zinc-800/60 text-xs text-zinc-400">
         {/* Mode dropdown */}
         <SettingsDropdown
           title="MODE"

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import wave
 from dataclasses import replace
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
@@ -43,3 +45,57 @@ def match_audio_channels(audio: "Audio", channels: int) -> "Audio":
         f"Conditioning audio has {have} channels; the audio VAE takes {channels}. "
         "Downmix the file to mono or stereo before using it for audio-to-video."
     )
+
+
+def prepare_conditioning_audio(audio_path: str, out_dir: Path, *, min_duration: float) -> str:
+    """Path to a copy of ``audio_path`` shaped for a pipeline that decodes the file itself.
+
+    The library's two-stage A2V reads ``audio_path`` on its own, encodes it, and truncates
+    the audio latent to the clip's length -- but never pads it, so speech shorter than the
+    clip fails inside the sampler on a latent-shape assertion. Its encoder also takes two
+    channels. Both are settled here, on disk, since :func:`match_audio_channels` cannot
+    reach a tensor the library decodes: mono is duplicated to dual-mono and anything
+    shorter than ``min_duration`` seconds is padded with silence. PCM 16-bit at the source
+    rate, nothing resampled. Returns the original path when neither applies.
+    """
+    import torch
+    from ltx_pipelines.utils.media_io import decode_audio_from_file
+
+    decoded = decode_audio_from_file(audio_path, torch.device("cpu"))
+    if decoded is None:
+        raise ValueError(f"Audio file contains no audio stream: {audio_path}")
+    rate = int(decoded.sampling_rate)
+    waveform = decoded.waveform
+    changed = False
+    if int(waveform.shape[1]) == 1:
+        waveform = match_audio_channels(decoded, 2).waveform
+        changed = True
+    needed = int(round(min_duration * rate))
+    if int(waveform.shape[-1]) < needed:
+        waveform = torch.nn.functional.pad(waveform, (0, needed - int(waveform.shape[-1])))
+        changed = True
+    if not changed:
+        return audio_path
+    # (channels, samples) -> interleaved (samples, channels), as the WAV container wants it.
+    pcm = (waveform[0].clamp(-1.0, 1.0) * 32767.0).to(torch.int16).transpose(0, 1).contiguous().numpy()
+    out_dir.mkdir(parents=True, exist_ok=True)
+    target = out_dir / f"{Path(audio_path).stem}.conditioning.wav"
+    with wave.open(str(target), "wb") as handle:
+        handle.setnchannels(int(waveform.shape[1]))
+        handle.setsampwidth(2)
+        handle.setframerate(rate)
+        handle.writeframes(pcm.tobytes())
+    return str(target)
+
+
+def trim_audio_to_clip(audio: "Audio", num_frames: int, frame_rate: float) -> "Audio":
+    """Cut a returned soundtrack to the clip it accompanies.
+
+    The two-stage pipeline muxes whatever it decoded, and what it decoded is the padded
+    conditioning copy, so the file would otherwise run on past the last frame over a
+    frozen picture. Same trim the distilled path applies.
+    """
+    max_samples = round(num_frames / frame_rate * audio.sampling_rate)
+    if int(audio.waveform.shape[-1]) <= max_samples:
+        return audio
+    return replace(audio, waveform=audio.waveform[..., :max_samples])

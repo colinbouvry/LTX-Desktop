@@ -2803,14 +2803,13 @@ class TestLocalEncodingEnhancement:
         assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is True
 
 
-class TestA2VModelPinning:
-    """Audio-to-video only has a distilled sampler, so it runs on distilled weights.
+class TestA2VPipelineSelection:
+    """Audio-to-video picks its sampler the way the video path does: by the checkpoint.
 
-    Found on LTX 2.5 Pro: DistilledA2VPipeline loaded the non-distilled transformer
-    without complaint and produced a smeared, detail-free clip.
+    Found on LTX 2.5 Pro: the distilled A2V sampler loaded the non-distilled transformer
+    without complaint and produced a smeared, detail-free clip. The non-distilled
+    checkpoint declares a stage-2 adapter, and that is what selects the two-stage sampler.
     """
-
-    _DISTILLED_TRANSFORMER = "ltx-2.5-22b-distilled-transformer-bf16.safetensors"
 
     def _post_a2v(self, client, tmp_path):
         audio_file = tmp_path / "test_audio.wav"
@@ -2827,33 +2826,24 @@ class TestA2VModelPinning:
             },
         )
 
-    def test_non_distilled_model_runs_a2v_on_its_distilled_sibling(
+    def test_non_distilled_model_gets_the_two_stage_sampler_on_its_own_weights(
         self, client, test_state, fake_services, create_fake_model_files, tmp_path
     ):
         create_fake_model_files(model_id="ltx-2.5-22b-dev")
-        create_fake_model_files(model_id="ltx-2.5-22b-distilled")
         test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-dev"
         _enable_local_text_encoding(test_state)
 
         r = self._post_a2v(client, tmp_path)
 
         assert r.status_code == 200
-        assert fake_services.a2v_pipeline.create_checkpoints[-1].endswith(self._DISTILLED_TRANSFORMER)
+        pipeline = fake_services.a2v_pipeline
+        # Its own transformer, not a distilled stand-in...
+        assert pipeline.create_checkpoints[-1].endswith("ltx-2.5-22b-dev-transformer-bf16.safetensors")
+        # ...and the stage-2 adapter that makes it the two-stage sampler.
+        assert pipeline.create_stage_2_loras[-1] is not None
+        assert pipeline.create_stage_2_loras[-1].endswith("ltx-2.5-22b-distilled-lora-450-bf16.safetensors")
 
-    def test_non_distilled_model_without_the_sibling_is_refused_not_smeared(
-        self, client, test_state, fake_services, create_fake_model_files, tmp_path
-    ):
-        create_fake_model_files(model_id="ltx-2.5-22b-dev")
-        test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-dev"
-        _enable_local_text_encoding(test_state)
-
-        r = self._post_a2v(client, tmp_path)
-
-        assert r.status_code == 409
-        assert "A2V_NEEDS_DISTILLED_MODEL" in r.text
-        assert fake_services.a2v_pipeline.create_checkpoints == []
-
-    def test_distilled_model_runs_a2v_on_itself(
+    def test_distilled_model_keeps_the_distilled_sampler(
         self, client, test_state, fake_services, create_fake_model_files, tmp_path
     ):
         create_fake_model_files(model_id="ltx-2.5-22b-distilled")
@@ -2863,7 +2853,9 @@ class TestA2VModelPinning:
         r = self._post_a2v(client, tmp_path)
 
         assert r.status_code == 200
-        assert fake_services.a2v_pipeline.create_checkpoints[-1].endswith(self._DISTILLED_TRANSFORMER)
+        pipeline = fake_services.a2v_pipeline
+        assert pipeline.create_checkpoints[-1].endswith("ltx-2.5-22b-distilled-transformer-bf16.safetensors")
+        assert pipeline.create_stage_2_loras[-1] is None
 
 
 class TestLoraTriggerThroughEnhancement:

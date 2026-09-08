@@ -81,6 +81,7 @@ class AppHandler:
         depth_processor_pipeline_class: type[DepthProcessorPipeline],
         pose_processor_pipeline_class: type[PoseProcessorPipeline],
         a2v_pipeline_class: type[A2VPipeline],
+        quality_a2v_pipeline_class: type[A2VPipeline],
         retake_pipeline_class: type[RetakePipeline],
         prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline],
         tts_pipeline_class: type[KokoroTtsLoader],
@@ -105,6 +106,7 @@ class AppHandler:
         self.depth_processor_pipeline_class = depth_processor_pipeline_class
         self.pose_processor_pipeline_class = pose_processor_pipeline_class
         self.a2v_pipeline_class = a2v_pipeline_class
+        self.quality_a2v_pipeline_class = quality_a2v_pipeline_class
         self.retake_pipeline_class = retake_pipeline_class
         self.prompt_enhancer_pipeline_class = prompt_enhancer_pipeline_class
         self.tts_pipeline_class = tts_pipeline_class
@@ -182,6 +184,7 @@ class AppHandler:
             depth_processor_pipeline_class=depth_processor_pipeline_class,
             pose_processor_pipeline_class=pose_processor_pipeline_class,
             a2v_pipeline_class=a2v_pipeline_class,
+            quality_a2v_pipeline_class=quality_a2v_pipeline_class,
             retake_pipeline_class=retake_pipeline_class,
             config=config,
         )
@@ -318,6 +321,7 @@ class ServiceBundle:
     depth_processor_pipeline_class: type[DepthProcessorPipeline]
     pose_processor_pipeline_class: type[PoseProcessorPipeline]
     a2v_pipeline_class: type[A2VPipeline]
+    quality_a2v_pipeline_class: type[A2VPipeline]
     retake_pipeline_class: type[RetakePipeline]
     prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline]
     tts_pipeline_class: type[KokoroTtsLoader]
@@ -334,6 +338,7 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
     from services.gpu_info.gpu_info_impl import GpuInfoImpl
     from services.http_client.http_client_impl import HTTPClientImpl
     from services.a2v_pipeline.ltx_a2v_pipeline import LTXa2vPipeline
+    from services.a2v_pipeline.ltx_quality_a2v_pipeline import LTXQualityA2VPipeline
     from services.depth_processor_pipeline.midas_dpt_pipeline import MidasDPTPipeline
     from services.ic_lora_pipeline.ltx_ic_lora_pipeline import LTXIcLoraPipeline
     from services.image_generation_pipeline.zit_image_generation_pipeline import ZitImageGenerationPipeline
@@ -376,6 +381,7 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
         depth_processor_pipeline_class=MidasDPTPipeline,
         pose_processor_pipeline_class=DWPosePipeline,
         a2v_pipeline_class=LTXa2vPipeline,
+        quality_a2v_pipeline_class=LTXQualityA2VPipeline,
         retake_pipeline_class=LTXRetakePipeline,
         prompt_enhancer_pipeline_class=LtxPromptEnhancerPipeline,
         tts_pipeline_class=KokoroTtsPipeline,
@@ -411,6 +417,7 @@ def build_initial_state(
         depth_processor_pipeline_class=bundle.depth_processor_pipeline_class,
         pose_processor_pipeline_class=bundle.pose_processor_pipeline_class,
         a2v_pipeline_class=bundle.a2v_pipeline_class,
+        quality_a2v_pipeline_class=bundle.quality_a2v_pipeline_class,
         retake_pipeline_class=bundle.retake_pipeline_class,
         prompt_enhancer_pipeline_class=bundle.prompt_enhancer_pipeline_class,
         tts_pipeline_class=bundle.tts_pipeline_class,

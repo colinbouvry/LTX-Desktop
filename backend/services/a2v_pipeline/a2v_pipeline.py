@@ -23,6 +23,8 @@ class A2VPipeline(Protocol):
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
+        # Declared only by the non-distilled checkpoint; selects the two-stage sampler.
+        stage_2_lora_path: str | None = None,
     ) -> "A2VPipeline": ...
 
     def generate(

@@ -71,6 +71,7 @@ def _build_schema() -> dict[str, object]:
             depth_processor_pipeline_class=cast(Any, type(fake.depth_processor_pipeline)),
             pose_processor_pipeline_class=cast(Any, type(fake.pose_processor_pipeline)),
             a2v_pipeline_class=cast(Any, type(fake.a2v_pipeline)),
+            quality_a2v_pipeline_class=cast(Any, type(fake.a2v_pipeline)),
             retake_pipeline_class=cast(Any, type(fake.retake_pipeline)),
             prompt_enhancer_pipeline_class=cast(Any, type(fake.prompt_enhancer_pipeline)),
             tts_pipeline_class=cast(Any, type(fake.tts_pipeline)),

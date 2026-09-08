@@ -118,12 +118,6 @@ class LTXLocalModelSpec:
     # The single newest model the app should recommend/upgrade to. Exactly one spec sets this
     # True (enforced in _validate_ltx_specs) so "latest" is explicit, not tuple-order-dependent.
     is_latest: bool = False
-    # The distilled model audio-to-video must run on when this one is not distilled.
-    # DistilledA2VPipeline is the only A2V pipeline, and its few-step, guidance-free
-    # schedule is built for distilled weights: on the non-distilled transformer it loads
-    # without complaint and returns a smeared, detail-free clip. None when the model is
-    # itself distilled.
-    a2v_base_model: LTXLocalModelId | None = None
 
 
 def _local_resolution_spec(
@@ -509,7 +503,6 @@ def get_ltx_model_spec(model_id: LTXLocalModelId) -> LTXLocalModelSpec:
                 duration_head_cp="ltx-2.5-duration-head",
                 ic_loras_spec=None,
                 stage_2_lora_cp="ltx-2.5-22b-distilled-lora",
-                a2v_base_model="ltx-2.5-22b-distilled",
                 # Not offered as an upgrade from anything: it is a different trade, not a
                 # newer version. Slower per render, but it takes a CFG scale and a
                 # negative prompt, which the distilled pipeline has no parameter for.
@@ -818,20 +811,6 @@ def resolve_ic_lora_capable_ltx_model_id(models_dir: Path) -> LTXLocalModelId | 
         if _ltx_generation_bundle_on_disk(models_dir, model_id):
             return model_id
     return None
-
-
-def resolve_a2v_ltx_model_id(models_dir: Path, active: LTXLocalModelId) -> LTXLocalModelId | None:
-    """The model whose weights audio-to-video runs on for ``active``, or None.
-
-    Distilled models run A2V on themselves. A non-distilled model names the distilled
-    sibling its A2V must use, and that sibling has to be on disk in full -- otherwise there
-    is no correct way to run A2V, and the caller reports that rather than falling back to
-    the non-distilled weights, which produce a plausible-looking but smeared clip.
-    """
-    base = get_ltx_model_spec(active).a2v_base_model
-    if base is None:
-        return active
-    return base if _ltx_generation_bundle_on_disk(models_dir, base) else None
 
 
 def _validate_model_cp_specs() -> None:

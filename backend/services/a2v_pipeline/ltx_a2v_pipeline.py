@@ -29,7 +29,10 @@ class LTXa2vPipeline:
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
+        stage_2_lora_path: str | None = None,
     ) -> "LTXa2vPipeline":
+        # The distilled sampler has no stage-2 adapter; accepted for protocol parity.
+        del stage_2_lora_path
         return LTXa2vPipeline(
             checkpoint_path=checkpoint_path,
             gemma_root=gemma_root,

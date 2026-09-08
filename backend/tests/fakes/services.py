@@ -1010,6 +1010,7 @@ class FakeA2VPipeline:
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
+        stage_2_lora_path: str | None = None,
     ) -> "FakeA2VPipeline":
         del (
             gemma_root,
@@ -1026,12 +1027,15 @@ class FakeA2VPipeline:
         pipeline.create_loras.append(list(loras or []))
         # Recorded so a test can assert which transformer A2V actually ran on.
         pipeline.create_checkpoints.append(checkpoint_path)
+        # None on the distilled path; the adapter file on the two-stage one.
+        pipeline.create_stage_2_loras.append(stage_2_lora_path)
         return pipeline
 
     def __init__(self) -> None:
         self.generate_calls: list[dict[str, Any]] = []
         self.create_loras: list[list[tuple[str, float]]] = []
         self.create_checkpoints: list[str] = []
+        self.create_stage_2_loras: list[str | None] = []
         self.raise_on_generate: Exception | None = None
 
     def generate(self, **kwargs: Any) -> None:

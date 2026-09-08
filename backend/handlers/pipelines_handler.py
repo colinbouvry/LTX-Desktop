@@ -65,6 +65,7 @@ class PipelinesHandler(StateHandlerBase):
         depth_processor_pipeline_class: type[DepthProcessorPipeline],
         pose_processor_pipeline_class: type[PoseProcessorPipeline],
         a2v_pipeline_class: type[A2VPipeline],
+        quality_a2v_pipeline_class: type[A2VPipeline],
         retake_pipeline_class: type[RetakePipeline],
         config: RuntimeConfig,
     ) -> None:
@@ -79,6 +80,7 @@ class PipelinesHandler(StateHandlerBase):
         self._depth_processor_pipeline_class = depth_processor_pipeline_class
         self._pose_processor_pipeline_class = pose_processor_pipeline_class
         self._a2v_pipeline_class = a2v_pipeline_class
+        self._quality_a2v_pipeline_class = quality_a2v_pipeline_class
         self._retake_pipeline_class = retake_pipeline_class
         self._runtime_device = get_device_type(self.config.device)
 
@@ -458,24 +460,8 @@ class PipelinesHandler(StateHandlerBase):
         self._install_text_patches_if_needed()
 
         requested_loras = tuple(loras) if loras else ()
-        from runtime_config.model_download_specs import resolve_a2v_ltx_model_id
-
         gemma_root = self._text_handler.resolve_gemma_root()
-        active_model_id = self._require_downloaded_ltx_model_id()
-        # DistilledA2VPipeline is the only A2V pipeline and its schedule is built for
-        # distilled weights: on the non-distilled transformer it loads without complaint
-        # and returns a smeared clip. A non-distilled active model therefore runs A2V on
-        # its distilled sibling, which must be on disk in full.
-        model_id = resolve_a2v_ltx_model_id(self.models_dir, active_model_id)
-        if model_id is None:
-            raise HTTPError(
-                409,
-                f"Audio-to-video runs on the distilled model that {active_model_id} pairs with, "
-                "and it is not downloaded.",
-                code="A2V_NEEDS_DISTILLED_MODEL",
-            )
-        if model_id != active_model_id:
-            logger.info("[a2v] %s is not distilled; running audio-to-video on %s", active_model_id, model_id)
+        model_id = self._require_downloaded_ltx_model_id()
         paths = self._resolve_ltx_paths(model_id, gemma_root)
         with self._lock:
             match self.state.gpu_slot:
@@ -491,7 +477,20 @@ class PipelinesHandler(StateHandlerBase):
 
         self._evict_gpu_pipeline_for_swap()
 
-        pipeline = self._a2v_pipeline_class.create(
+        # Same rule as the video path: a checkpoint that declares a stage-2 adapter is the
+        # non-distilled one and needs the two-stage sampler. The distilled A2V sampler on
+        # those weights loads without complaint and returns a smeared clip.
+        pipeline_class = (
+            self._quality_a2v_pipeline_class
+            if paths.stage_2_lora_path is not None
+            else self._a2v_pipeline_class
+        )
+        logger.info(
+            "[a2v] %s sampler for %s",
+            "two-stage" if paths.stage_2_lora_path is not None else "distilled",
+            model_id,
+        )
+        pipeline = pipeline_class.create(
             paths.checkpoint_path,
             paths.gemma_root,
             paths.upsampler_path,
@@ -501,6 +500,7 @@ class PipelinesHandler(StateHandlerBase):
             video_vae_path=paths.video_vae_path,
             audio_vae_path=paths.audio_vae_path,
             duration_head_path=paths.duration_head_path,
+            stage_2_lora_path=paths.stage_2_lora_path,
         )
         state = A2VPipelineState(
             pipeline=pipeline,

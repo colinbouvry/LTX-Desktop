@@ -1,0 +1,178 @@
+"""Non-distilled two-stage audio-to-video, under the same protocol as the distilled one.
+
+Stage 1 runs the base transformer with a real CFG scale and a negative prompt against the
+frozen audio latent; stage 2 upsamples and refines with the distilled adapter. This is
+what lets the non-distilled checkpoint (LTX 2.5 Pro) do audio-to-video at its own
+quality: the distilled A2V sampler loads those weights without complaint and returns a
+smeared, detail-free clip.
+"""
+
+from __future__ import annotations
+
+import tempfile
+from pathlib import Path
+
+import torch
+
+from api_types import ImageConditioningInput
+from services.a2v_pipeline.a2v_audio import prepare_conditioning_audio, trim_audio_to_clip
+from services.ltx_pipeline_common import (
+    auto_tiling_config,
+    build_model_paths,
+    encode_video_output,
+    offload_mode_for_prefetch_count,
+    video_chunks_number,
+)
+from services.services_utils import device_supports_fp8
+
+
+class LTXQualityA2VPipeline:
+    """Wraps ``A2VidPipelineTwoStage`` for the non-distilled checkpoint."""
+
+    @staticmethod
+    def create(
+        checkpoint_path: str,
+        gemma_root: str | None,
+        upsampler_path: str,
+        device: torch.device,
+        streaming_prefetch_count: int | None,
+        loras: list[tuple[str, float]] | None = None,
+        *,
+        video_vae_path: str | None = None,
+        audio_vae_path: str | None = None,
+        duration_head_path: str | None = None,
+        stage_2_lora_path: str | None = None,
+    ) -> "LTXQualityA2VPipeline":
+        return LTXQualityA2VPipeline(
+            checkpoint_path=checkpoint_path,
+            gemma_root=gemma_root,
+            upsampler_path=upsampler_path,
+            device=device,
+            streaming_prefetch_count=streaming_prefetch_count,
+            loras=loras or [],
+            video_vae_path=video_vae_path,
+            audio_vae_path=audio_vae_path,
+            duration_head_path=duration_head_path,
+            stage_2_lora_path=stage_2_lora_path,
+        )
+
+    def __init__(
+        self,
+        checkpoint_path: str,
+        gemma_root: str | None,
+        upsampler_path: str,
+        device: torch.device,
+        streaming_prefetch_count: int | None,
+        loras: list[tuple[str, float]] | None = None,
+        *,
+        video_vae_path: str | None = None,
+        audio_vae_path: str | None = None,
+        duration_head_path: str | None = None,
+        stage_2_lora_path: str | None = None,
+    ) -> None:
+        from ltx_core.loader.primitives import LoraPathStrengthAndSDOps
+        from ltx_core.loader.sd_ops import LTXV_LORA_COMFY_RENAMING_MAP
+        from ltx_core.quantization.fp8_cast import build_policy as build_fp8_cast_policy
+        from ltx_pipelines.a2vid_two_stage import A2VidPipelineTwoStage
+        from ltx_pipelines.utils.constants import detect_params
+
+        if stage_2_lora_path is None:
+            raise ValueError(
+                "The non-distilled audio-to-video pipeline needs its stage-2 refinement LoRA. "
+                "Without it stage 2 upsamples with no adapter and the result is soft."
+            )
+
+        self._device = device
+        # Step count and guidance come from the checkpoint's own preset, as on the video
+        # path: the library ships them per generation and a hand-picked schedule silently
+        # mismatches.
+        self._params = detect_params(checkpoint_path)
+
+        lora_entries = [
+            LoraPathStrengthAndSDOps(path=path, strength=scale, sd_ops=LTXV_LORA_COMFY_RENAMING_MAP)
+            for path, scale in (loras or [])
+        ]
+
+        self.pipeline = A2VidPipelineTwoStage(
+            model_paths=build_model_paths(
+                checkpoint_path,
+                gemma_root,
+                video_vae_path=video_vae_path,
+                audio_vae_path=audio_vae_path,
+                duration_head_path=duration_head_path,
+            ),
+            distilled_lora=[
+                LoraPathStrengthAndSDOps(
+                    path=stage_2_lora_path,
+                    strength=1.0,
+                    # Without the renaming map the adapter's keys match nothing in the
+                    # transformer and stage 2 runs unrefined, with no error.
+                    sd_ops=LTXV_LORA_COMFY_RENAMING_MAP,
+                )
+            ],
+            spatial_upsampler_path=upsampler_path,
+            loras=lora_entries,
+            device=device,
+            quantization=build_fp8_cast_policy(checkpoint_path) if device_supports_fp8(device) else None,
+            offload_mode=offload_mode_for_prefetch_count(streaming_prefetch_count, device),
+        )
+
+    @torch.inference_mode()
+    def generate(
+        self,
+        prompt: str,
+        negative_prompt: str,
+        seed: int,
+        height: int,
+        width: int,
+        num_frames: int,
+        frame_rate: float,
+        num_inference_steps: int,
+        images: list[ImageConditioningInput],
+        audio_path: str,
+        audio_start_time: float,
+        audio_max_duration: float | None,
+        output_path: str,
+    ) -> None:
+        from ltx_pipelines.utils.args import ImageConditioningInput as LtxImageInput
+
+        # The protocol's step count is the distilled path's 11; this sampler runs the
+        # checkpoint's own preset instead.
+        del num_inference_steps
+
+        with tempfile.TemporaryDirectory(prefix="ltx-a2v-") as scratch:
+            # The library decodes the file itself: mono has to be upmixed on disk rather
+            # than on the tensor, and speech shorter than the clip has to be padded, since
+            # the sampler truncates a long audio latent but asserts on a short one. Half a
+            # second of slack absorbs latent rounding; the excess is truncated upstream.
+            conditioning_audio = prepare_conditioning_audio(
+                audio_path,
+                Path(scratch),
+                min_duration=num_frames / frame_rate + audio_start_time + 0.5,
+            )
+            video, audio, resolved_tiling = self.pipeline(
+                prompt=prompt,
+                negative_prompt=negative_prompt,
+                seed=seed,
+                height=height,
+                width=width,
+                num_frames=num_frames,
+                frame_rate=frame_rate,
+                num_inference_steps=self._params.num_inference_steps,
+                video_guider_params=self._params.video_guider_params,
+                images=[LtxImageInput(img.path, img.frame_idx, img.strength) for img in images],
+                audio_path=conditioning_audio,
+                audio_start_time=audio_start_time,
+                audio_max_duration=audio_max_duration,
+                tiling_config=auto_tiling_config(),
+            )
+            chunks = video_chunks_number(num_frames, resolved_tiling)
+            # The soundtrack comes back as decoded -- the padded copy -- and would run on
+            # past the last frame; cut it to the clip, as the distilled path does.
+            encode_video_output(
+                video=video,
+                audio=trim_audio_to_clip(audio, num_frames, frame_rate),
+                fps=int(frame_rate),
+                output_path=output_path,
+                video_chunks_number_value=chunks,
+            )

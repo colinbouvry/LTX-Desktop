@@ -96,6 +96,8 @@ def test_state(tmp_path: Path, fake_services: FakeServices):
         depth_processor_pipeline_class=type(fake_services.depth_processor_pipeline),
         pose_processor_pipeline_class=type(fake_services.pose_processor_pipeline),
         a2v_pipeline_class=type(fake_services.a2v_pipeline),
+        # Same fake: tests exercise selection and wiring, not the two-stage sampler.
+        quality_a2v_pipeline_class=type(fake_services.a2v_pipeline),
         retake_pipeline_class=type(fake_services.retake_pipeline),
         prompt_enhancer_pipeline_class=type(fake_services.prompt_enhancer_pipeline),
         tts_pipeline_class=type(fake_services.tts_pipeline),
