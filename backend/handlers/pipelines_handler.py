@@ -458,8 +458,24 @@ class PipelinesHandler(StateHandlerBase):
         self._install_text_patches_if_needed()
 
         requested_loras = tuple(loras) if loras else ()
+        from runtime_config.model_download_specs import resolve_a2v_ltx_model_id
+
         gemma_root = self._text_handler.resolve_gemma_root()
-        model_id = self._require_downloaded_ltx_model_id()
+        active_model_id = self._require_downloaded_ltx_model_id()
+        # DistilledA2VPipeline is the only A2V pipeline and its schedule is built for
+        # distilled weights: on the non-distilled transformer it loads without complaint
+        # and returns a smeared clip. A non-distilled active model therefore runs A2V on
+        # its distilled sibling, which must be on disk in full.
+        model_id = resolve_a2v_ltx_model_id(self.models_dir, active_model_id)
+        if model_id is None:
+            raise HTTPError(
+                409,
+                f"Audio-to-video runs on the distilled model that {active_model_id} pairs with, "
+                "and it is not downloaded.",
+                code="A2V_NEEDS_DISTILLED_MODEL",
+            )
+        if model_id != active_model_id:
+            logger.info("[a2v] %s is not distilled; running audio-to-video on %s", active_model_id, model_id)
         paths = self._resolve_ltx_paths(model_id, gemma_root)
         with self._lock:
             match self.state.gpu_slot:

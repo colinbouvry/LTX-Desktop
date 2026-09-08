@@ -52,6 +52,7 @@ from server_utils.media_validation import (
     validate_audio_file,
     validate_image_file,
 )
+from services.prompt_enhancement.system_prompt import enforce_trigger_placement, leading_trigger_token
 from services.generation_interrupt import GenerationCancelledError, is_cancel_exception
 from services.interfaces import LTXAPIClient
 from services.ltx_api_client.ltx_api_client import LTXAPIClientError
@@ -113,6 +114,7 @@ class VideoGenerationHandler(StateHandlerBase):
         keyframes: list[KeyframeStill] | None = None,
         duration: int | None = None,
         fps: int | None = None,
+        loras: list[tuple[str, float]] | None = None,
     ) -> tuple[str, bool]:
         """Apply the enhancer setting, returning ``(prompt, enhance_via_api)``.
 
@@ -135,14 +137,24 @@ class VideoGenerationHandler(StateHandlerBase):
             return prompt, False
         if not self._text.should_use_local_encoding():
             return prompt, True
-        return self._prompt_enhancement.enhance_for_generation(
+        enhanced = self._prompt_enhancement.enhance_for_generation(
             prompt,
             image_path=image_path,
             last_image_path=last_image_path,
             keyframes=keyframes,
             duration=duration,
             fps=fps,
-        ), False
+        )
+        # A free rewrite paraphrases a LoRA's trigger token away ("m4nrw woman" came back
+        # as "a woman, identified as Manon") and the LoRA is then never invoked. This path
+        # knows nothing of the catalog, so the trigger is read off the prompt itself: with
+        # a LoRA selected, a leading token that mixes letters and digits keeps the front
+        # of the rewrite.
+        if loras:
+            trigger = leading_trigger_token(prompt)
+            if trigger is not None:
+                enhanced = enforce_trigger_placement(enhanced, trigger, "first_token")
+        return enhanced, False
 
     def _active_ltx_model_id(self) -> LTXLocalModelId | None:
         return resolve_active_ltx_model_id(
@@ -310,6 +322,7 @@ class VideoGenerationHandler(StateHandlerBase):
                 keyframes=enhance_keyframes,
                 duration=req.duration,
                 fps=req.fps,
+                loras=loras,
             )
 
             try:
@@ -510,7 +523,7 @@ class VideoGenerationHandler(StateHandlerBase):
             # Same ordering rule as the fast path: enhance before the pipeline takes the GPU
             # (and so before start_generation, which requires a pipeline to already be loaded).
             a2v_base_prompt, a2v_enhance = self._resolve_prompt_enhancement(
-                req.prompt, image_path=image_path, last_image_path=last_image_path
+                req.prompt, image_path=image_path, last_image_path=last_image_path, loras=loras
             )
             enhanced_prompt = a2v_base_prompt + self.config.camera_motion_prompts.get(req.cameraMotion, "")
 

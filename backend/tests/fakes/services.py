@@ -1012,7 +1012,6 @@ class FakeA2VPipeline:
         duration_head_path: str | None = None,
     ) -> "FakeA2VPipeline":
         del (
-            checkpoint_path,
             gemma_root,
             upsampler_path,
             device,
@@ -1025,11 +1024,14 @@ class FakeA2VPipeline:
         if pipeline is None:
             raise RuntimeError("FakeA2VPipeline singleton is not bound")
         pipeline.create_loras.append(list(loras or []))
+        # Recorded so a test can assert which transformer A2V actually ran on.
+        pipeline.create_checkpoints.append(checkpoint_path)
         return pipeline
 
     def __init__(self) -> None:
         self.generate_calls: list[dict[str, Any]] = []
         self.create_loras: list[list[tuple[str, float]]] = []
+        self.create_checkpoints: list[str] = []
         self.raise_on_generate: Exception | None = None
 
     def generate(self, **kwargs: Any) -> None:

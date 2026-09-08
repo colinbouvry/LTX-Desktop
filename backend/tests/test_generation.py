@@ -2801,3 +2801,159 @@ class TestLocalEncodingEnhancement:
 
         assert fake_services.prompt_enhancer_pipeline.enhance_t2v_calls == []
         assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is True
+
+
+class TestA2VModelPinning:
+    """Audio-to-video only has a distilled sampler, so it runs on distilled weights.
+
+    Found on LTX 2.5 Pro: DistilledA2VPipeline loaded the non-distilled transformer
+    without complaint and produced a smeared, detail-free clip.
+    """
+
+    _DISTILLED_TRANSFORMER = "ltx-2.5-22b-distilled-transformer-bf16.safetensors"
+
+    def _post_a2v(self, client, tmp_path):
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+        return client.post(
+            "/api/generate",
+            json={
+                "prompt": "A woman speaks to camera",
+                "resolution": "540p",
+                "model": "fast",
+                "duration": 5,
+                "fps": 24,
+                "audioPath": str(audio_file),
+            },
+        )
+
+    def test_non_distilled_model_runs_a2v_on_its_distilled_sibling(
+        self, client, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files(model_id="ltx-2.5-22b-dev")
+        create_fake_model_files(model_id="ltx-2.5-22b-distilled")
+        test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-dev"
+        _enable_local_text_encoding(test_state)
+
+        r = self._post_a2v(client, tmp_path)
+
+        assert r.status_code == 200
+        assert fake_services.a2v_pipeline.create_checkpoints[-1].endswith(self._DISTILLED_TRANSFORMER)
+
+    def test_non_distilled_model_without_the_sibling_is_refused_not_smeared(
+        self, client, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files(model_id="ltx-2.5-22b-dev")
+        test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-dev"
+        _enable_local_text_encoding(test_state)
+
+        r = self._post_a2v(client, tmp_path)
+
+        assert r.status_code == 409
+        assert "A2V_NEEDS_DISTILLED_MODEL" in r.text
+        assert fake_services.a2v_pipeline.create_checkpoints == []
+
+    def test_distilled_model_runs_a2v_on_itself(
+        self, client, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files(model_id="ltx-2.5-22b-distilled")
+        test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-distilled"
+        _enable_local_text_encoding(test_state)
+
+        r = self._post_a2v(client, tmp_path)
+
+        assert r.status_code == 200
+        assert fake_services.a2v_pipeline.create_checkpoints[-1].endswith(self._DISTILLED_TRANSFORMER)
+
+
+class TestLoraTriggerThroughEnhancement:
+    """A leading LoRA trigger survives the generation-time rewrite.
+
+    Found on a personal character LoRA: the local enhancer turned "m4nrw woman, ..." into
+    "A close-up portrait frames a woman, identified as Manon ..." and the LoRA, never
+    triggered, painted somebody else.
+    """
+
+    _REWRITE = "A close-up portrait frames a woman, identified as Manon, in a dark studio."
+
+    def _setup(self, test_state, fake_services, create_fake_model_files):
+        create_fake_model_files(include_prompt_enhancer=True)
+        test_state.state.app_settings.use_local_text_encoder = True
+        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
+        test_state.state.app_settings.prompt_enhancer_enabled_i2v = True
+        fake_services.prompt_enhancer_pipeline.enhanced_prompt = self._REWRITE
+
+    def test_trigger_is_kept_in_front_when_a_lora_is_selected(
+        self, client, test_state, fake_services, create_fake_model_files, create_fake_lora
+    ):
+        self._setup(test_state, fake_services, create_fake_model_files)
+        lora_ref = create_fake_lora("manon_step0800.safetensors")
+
+        r = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "prompt": "m4nrw woman, close-up portrait, dark studio background",
+                "loras": [{"ref": lora_ref, "scale": 1.0}],
+            },
+        )
+
+        assert r.status_code == 200
+        prompt = fake_services.fast_video_pipeline.generate_calls[0]["prompt"]
+        assert prompt.startswith("m4nrw ")
+        assert self._REWRITE in prompt
+
+    def test_without_a_lora_the_rewrite_is_left_alone(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        self._setup(test_state, fake_services, create_fake_model_files)
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "prompt": "m4nrw woman, close-up portrait"},
+        )
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.generate_calls[0]["prompt"] == self._REWRITE
+
+    def test_a_prompt_without_a_trigger_is_not_touched(
+        self, client, test_state, fake_services, create_fake_model_files, create_fake_lora
+    ):
+        self._setup(test_state, fake_services, create_fake_model_files)
+        lora_ref = create_fake_lora("style.safetensors")
+
+        r = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "prompt": "A woman in a dark studio",
+                "loras": [{"ref": lora_ref, "scale": 1.0}],
+            },
+        )
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.generate_calls[0]["prompt"] == self._REWRITE
+
+    def test_audio_to_video_keeps_the_trigger_too(
+        self, client, test_state, fake_services, create_fake_model_files, create_fake_lora, tmp_path
+    ):
+        self._setup(test_state, fake_services, create_fake_model_files)
+        lora_ref = create_fake_lora("manon_step0800.safetensors")
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "m4nrw woman, close-up portrait, she speaks to camera",
+                "resolution": "540p",
+                "model": "fast",
+                "duration": 5,
+                "fps": 24,
+                "audioPath": str(audio_file),
+                "loras": [{"ref": lora_ref, "scale": 1.0}],
+            },
+        )
+
+        assert r.status_code == 200
+        assert fake_services.a2v_pipeline.generate_calls[0]["prompt"].startswith("m4nrw ")

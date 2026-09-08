@@ -302,6 +302,28 @@ def fill_prompt_template(spec: PromptTemplateSpec, values: dict[str, str]) -> st
     return spec.template.format(**values)
 
 
+_LEADING_TRIGGER_RE = re.compile(r"^\s*([A-Za-z0-9]{3,12})\b")
+
+
+def leading_trigger_token(prompt: str) -> str | None:
+    """The trigger a prompt opens with, if it opens with one.
+
+    Personal LoRAs are trained on a made-up token and prompted DreamBooth-style with it
+    first ("t3vsw man, close-up portrait ..."). The enhancer has no catalog entry to learn
+    that token from, so a free rewrite paraphrases it away and the LoRA is never invoked.
+    A leading token is taken as a trigger when it mixes letters and digits -- a real word
+    never does. Enforcement only pins the token to the front the prompt already gave it,
+    so a stray "1080p" opening a prompt costs nothing worse than staying first.
+    """
+    match = _LEADING_TRIGGER_RE.match(prompt)
+    if match is None:
+        return None
+    token = match.group(1)
+    if not (any(c.isdigit() for c in token) and any(c.isalpha() for c in token)):
+        return None
+    return token
+
+
 def enforce_trigger_placement(text: str, trigger: str, placement: TriggerPlacement) -> str:
     """Guarantee `trigger` is present (and, for `first_token`, leading) in `text`.
 
