@@ -9,6 +9,7 @@ smeared, detail-free clip.
 
 from __future__ import annotations
 
+import dataclasses
 import tempfile
 from pathlib import Path
 
@@ -26,7 +27,22 @@ from services.ltx_pipeline_common import (
 from services.services_utils import device_supports_fp8
 
 if TYPE_CHECKING:
+    from ltx_core.components.guiders import MultiModalGuiderParams
     from ltx_pipelines.utils.types import OffloadMode
+
+
+# Audio-to-video cross-attention guidance. The library's default (3.0) is the
+# text-to-video value, where audio and video are denoised together. With the audio
+# frozen as conditioning, 3.0 on the 2.5 non-distilled checkpoint lets the audio branch
+# overpower the text: a short prompt came back as an unrelated city skyline, and a long
+# one as the right scene with the lips barely moving. Measured on the same seed, audio
+# and prompt: 1.0 restores both the scene and visible lip motion.
+A2V_MODALITY_SCALE = 1.0
+
+
+def a2v_video_guider_params(params: "MultiModalGuiderParams") -> "MultiModalGuiderParams":
+    """The checkpoint's video guidance with the audio-to-video term set for frozen audio."""
+    return dataclasses.replace(params, modality_scale=A2V_MODALITY_SCALE)
 
 
 class LTXQualityA2VPipeline:
@@ -175,7 +191,7 @@ class LTXQualityA2VPipeline:
                 num_frames=num_frames,
                 frame_rate=frame_rate,
                 num_inference_steps=self._params.num_inference_steps,
-                video_guider_params=self._params.video_guider_params,
+                video_guider_params=a2v_video_guider_params(self._params.video_guider_params),
                 images=[LtxImageInput(img.path, img.frame_idx, img.strength) for img in images],
                 audio_path=conditioning_audio,
                 audio_start_time=audio_start_time,
