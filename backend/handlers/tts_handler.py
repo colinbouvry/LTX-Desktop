@@ -24,6 +24,8 @@ from api_types import (
 from handlers.base import StateHandlerBase
 from runtime_config.model_download_specs import get_existing_cp_path, is_cp_downloaded
 from services.interfaces import KokoroTtsLoader, PocketTtsLoader, TtsPipeline, TtsVoice
+from services.tts_pipeline.loudness import SPEECH_TARGET_LUFS, level_speech
+from services.tts_pipeline.pcm_wav import read_mono_pcm16, write_mono_pcm16
 from state.app_state_types import AppState
 
 if TYPE_CHECKING:
@@ -166,6 +168,7 @@ class TtsHandler(StateHandlerBase):
             )
         except Exception as exc:
             raise HTTPError(500, f"Speech synthesis failed: {exc}") from exc
+        self._level(Path(speech.path))
 
         return SynthesizeSpeechResponse(
             audio_path=speech.path,
@@ -173,6 +176,28 @@ class TtsHandler(StateHandlerBase):
             sample_rate=speech.sample_rate,
             voice=req.voice,
             engine=engine.id,
+        )
+
+    @staticmethod
+    def _level(path: Path) -> None:
+        """Bring the written line to the delivery loudness.
+
+        Engine-agnostic on purpose: voices come out at wildly different levels (Pocket's
+        French pack spans -18 to -41 LUFS), and a voiceover assembled from several of
+        them, or a talking shot conditioned on a near-silent line, needs them alike.
+        Silence is left alone.
+        """
+        waveform, sample_rate = read_mono_pcm16(path)
+        levelled = level_speech(waveform, sample_rate)
+        if levelled.input_lufs is None:
+            return
+        write_mono_pcm16(path, levelled.waveform, sample_rate)
+        logger.info(
+            "[tts] %s: %.1f LUFS %+.1f dB -> target %.1f LUFS",
+            path.name,
+            levelled.input_lufs,
+            levelled.gain_db,
+            SPEECH_TARGET_LUFS,
         )
 
     def _engine(self, engine_id: TtsEngineId) -> _Engine:

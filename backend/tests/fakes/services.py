@@ -1288,6 +1288,9 @@ class FakePocketTtsPipeline:
         self.synthesized: list[dict[str, object]] = []
         self.available_voices: list[str] = ["estelle", "eve", "george", "paul"]
         self.language = "fr-fr"
+        # None writes silence. A level in dBFS writes a tone at that level, for tests of
+        # what the handler does to the level of a line.
+        self.tone_dbfs: float | None = None
         self.create_calls: list[tuple[str, str]] = []
         self.list_calls: list[tuple[str, str]] = []
 
@@ -1327,7 +1330,10 @@ class FakePocketTtsPipeline:
     ) -> SynthesizedSpeech:
         # Like the real engine, `speed` has no effect on the output.
         duration = max(0.1, len(text) * self._SECONDS_PER_CHAR)
-        _write_silent_wav(Path(output_path), duration, self._SAMPLE_RATE)
+        if self.tone_dbfs is None:
+            _write_silent_wav(Path(output_path), duration, self._SAMPLE_RATE)
+        else:
+            _write_tone_wav(Path(output_path), duration, self._SAMPLE_RATE, self.tone_dbfs)
         self.synthesized.append(
             {"text": text, "voice": voice, "speed": speed, "path": output_path}
         )
@@ -1343,6 +1349,24 @@ def _write_silent_wav(path: Path, duration: float, sample_rate: int) -> None:
         handle.setsampwidth(2)
         handle.setframerate(sample_rate)
         handle.writeframes(bytes(2 * int(duration * sample_rate)))
+
+
+def _write_tone_wav(path: Path, duration: float, sample_rate: int, level_dbfs: float) -> None:
+    """A 997 Hz sine at ``level_dbfs`` RMS: the reference tone of loudness meters."""
+    import math
+
+    path.parent.mkdir(parents=True, exist_ok=True)
+    amplitude = math.sqrt(2.0) * 10.0 ** (level_dbfs / 20.0)
+    frames = int(duration * sample_rate)
+    pcm = bytearray()
+    for i in range(frames):
+        sample = amplitude * math.sin(2.0 * math.pi * 997.0 * i / sample_rate)
+        pcm += int(max(-1.0, min(1.0, sample)) * 32767).to_bytes(2, "little", signed=True)
+    with wave.open(str(path), "wb") as handle:
+        handle.setnchannels(1)
+        handle.setsampwidth(2)
+        handle.setframerate(sample_rate)
+        handle.writeframes(bytes(pcm))
 
 
 @dataclass
