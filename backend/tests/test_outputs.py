@@ -6,6 +6,8 @@ import json
 import os
 from pathlib import Path
 
+from PIL import Image
+
 
 def _write(outputs_dir: Path, name: str, *, mtime: float, content: bytes = b"x") -> Path:
     path = outputs_dir / name
@@ -99,10 +101,10 @@ class TestGenerationProvenance:
             json={
                 "prompt": "a red buoy on calm water",
                 "resolution": "540p",
-                "aspectRatio": "32:9",
+                "aspectRatio": "21:9",
                 "model": "fast",
                 "duration": 2,
-                "fps": 30,
+                "fps": 24,
                 "seed": 7,
             },
         )
@@ -115,9 +117,9 @@ class TestGenerationProvenance:
         recorded = json.loads(sidecar.read_text(encoding="utf-8"))
         assert recorded["mode"] == "text-to-video"
         assert recorded["prompt"] == "a red buoy on calm water"
-        assert recorded["aspect_ratio"] == "32:9"
+        assert recorded["aspect_ratio"] == "21:9"
         assert recorded["resolution"] == "540p"
-        assert recorded["fps"] == 30
+        assert recorded["fps"] == 24
         assert recorded["duration"] == 2
         assert recorded["seed"] == 7
 
@@ -179,7 +181,7 @@ class TestGenerationProvenance:
         create_fake_model_files()
         assert client.post("/api/ic-loras/download", json={"ic_lora_id": "ingredients-v1"}).status_code == 200
         image = tmp_path / "reference.png"
-        image.write_bytes(b"\x89PNG\r\n")
+        Image.new("RGB", (1, 1), color=(1, 2, 3)).save(image, format="PNG")
 
         response = client.post(
             "/api/ic-lora/generate",

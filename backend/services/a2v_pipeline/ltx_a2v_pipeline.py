@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
+from typing import TYPE_CHECKING
 
 import torch
 
 from api_types import ImageConditioningInput
+from services.fast_video_pipeline.windowed_run import encode_result, measured_windows, plan_windows
+from services.ic_lora_pipeline.ic_lora_inference import InferenceResult
 from services.ltx_pipeline_common import (
     build_model_paths,
-    encode_video_output,
     resolve_tiling_config,
-    video_chunks_number,
 )
 from services.services_utils import AudioOrNone, TilingConfigType, device_supports_fp8
+
+if TYPE_CHECKING:
+    from ltx_pipelines.chunks import ChunkConfig
+    from ltx_pipelines.utils.types import OffloadMode
 
 
 class LTXa2vPipeline:
@@ -26,6 +31,7 @@ class LTXa2vPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -40,6 +46,7 @@ class LTXa2vPipeline:
             device=device,
             streaming_prefetch_count=streaming_prefetch_count,
             loras=loras or [],
+            offload_mode=offload_mode,
             video_vae_path=video_vae_path,
             audio_vae_path=audio_vae_path,
             duration_head_path=duration_head_path,
@@ -54,6 +61,7 @@ class LTXa2vPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -82,6 +90,7 @@ class LTXa2vPipeline:
             device=device,
             quantization=build_fp8_cast_policy(checkpoint_path) if device_supports_fp8(device) else None,
             streaming_prefetch_count=streaming_prefetch_count,
+            offload_mode=offload_mode,
         )
 
     def _run_inference(
@@ -114,6 +123,42 @@ class LTXa2vPipeline:
             tiling_config=tiling_config,
         )
 
+    def _stream_windows(
+        self,
+        *,
+        prompt: str,
+        seed: int,
+        height: int,
+        width: int,
+        num_frames: int,
+        frame_rate: float,
+        images: list[ImageConditioningInput],
+        audio_path: str,
+        audio_start_time: float,
+        audio_max_duration: float | None,
+        tiling_config: TilingConfigType,
+        chunk_config: ChunkConfig,
+    ) -> InferenceResult:
+        from ltx_pipelines.chunks import split_decoded_chunks
+
+        chunks = self.pipeline.stream_chunks(
+            prompt=prompt,
+            seed=seed,
+            height=height,
+            width=width,
+            num_frames=num_frames,
+            frame_rate=frame_rate,
+            images=[(img.path, img.frame_idx, img.strength) for img in images],
+            audio_path=audio_path,
+            chunk_config=chunk_config,
+            audio_start_time=audio_start_time,
+            audio_max_duration=audio_max_duration,
+            tiling_config=tiling_config,
+        )
+        video, audio, audio_sampling_rate = split_decoded_chunks(chunks)
+        streams = (video, chunks) if audio is None else (video, audio, chunks)
+        return InferenceResult(video, audio, num_frames, tiling_config, audio_sampling_rate, streams)
+
     @torch.inference_mode()
     def generate(
         self,
@@ -130,28 +175,56 @@ class LTXa2vPipeline:
         audio_start_time: float,
         audio_max_duration: float | None,
         output_path: str,
+        chunk_pixel_frames: int | None = None,
     ) -> None:
+        from services.denoising_progress import distilled_total_steps, track_denoising
+
+        chunk_config, chunk_count = plan_windows(
+            chunk_pixel_frames, width=width, height=height, num_frames=num_frames, frame_rate=frame_rate
+        )
+        # Decode tiles are sized for one window, which is what the decoder sees at a time.
         tiling_config = resolve_tiling_config(
             self.pipeline.video_decoder.checkpoint_path,
             height=height,
             width=width,
-            num_frames=num_frames,
+            num_frames=num_frames if chunk_config is None else min(num_frames, chunk_config.chunk_pixel_frames),
             device=self.pipeline.device,
         )
-        video, audio = self._run_inference(
-            prompt=prompt,
-            negative_prompt=negative_prompt,
-            seed=seed,
-            height=height,
-            width=width,
-            num_frames=num_frames,
-            frame_rate=frame_rate,
-            num_inference_steps=num_inference_steps,
-            images=images,
-            audio_path=audio_path,
-            audio_start_time=audio_start_time,
-            audio_max_duration=audio_max_duration,
-            tiling_config=tiling_config,
+        measured = measured_windows(
+            chunk_config, width=width, height=height, window_count=chunk_count,
+            num_frames=num_frames, frame_rate=frame_rate, device=self.pipeline.device,
         )
-        chunks = video_chunks_number(num_frames, tiling_config)
-        encode_video_output(video=video, audio=audio, fps=int(frame_rate), output_path=output_path, video_chunks_number_value=chunks)
+        with track_denoising(distilled_total_steps() * chunk_count), measured:
+            if chunk_config is None:
+                video, audio = self._run_inference(
+                    prompt=prompt,
+                    negative_prompt=negative_prompt,
+                    seed=seed,
+                    height=height,
+                    width=width,
+                    num_frames=num_frames,
+                    frame_rate=frame_rate,
+                    num_inference_steps=num_inference_steps,
+                    images=images,
+                    audio_path=audio_path,
+                    audio_start_time=audio_start_time,
+                    audio_max_duration=audio_max_duration,
+                    tiling_config=tiling_config,
+                )
+                result = InferenceResult(video, audio, num_frames, tiling_config)
+            else:
+                result = self._stream_windows(
+                    prompt=prompt,
+                    seed=seed,
+                    height=height,
+                    width=width,
+                    num_frames=num_frames,
+                    frame_rate=frame_rate,
+                    images=images,
+                    audio_path=audio_path,
+                    audio_start_time=audio_start_time,
+                    audio_max_duration=audio_max_duration,
+                    tiling_config=tiling_config,
+                    chunk_config=chunk_config,
+                )
+            encode_result(result, fps=int(frame_rate), output_path=output_path, streamed=chunk_config is not None)

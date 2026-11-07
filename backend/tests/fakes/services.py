@@ -6,12 +6,14 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, ClassVar
+import shutil
 import threading
 import time
 import wave
 
 from PIL import Image
 from frame_math import AutoDurationSpec
+from ltx_pipelines.utils.types import OffloadMode
 from api_types import (
     ExtendMode,
     ImageConditioningInput,
@@ -28,8 +30,11 @@ from api_types import (
     RetakeMode,
     VideoCameraMotion,
 )
+from runtime_config.ic_lora_tiling import IcLoraTiling
 from services.interfaces import SynthesizedSpeech, TtsVoice, VideoInfoPayload
 from services.ltx_api_client.ltx_api_client import LTXRetakeResult
+from services.prompt_enhancement.i2v_frames import SceneFrame, VideoRole
+from tests.fakes.assistant import FakeAssistantModels, FakeAssistantProvider
 from tests.fakes.fake_gpu_info import FakeGpuInfo
 
 
@@ -37,7 +42,7 @@ def _dl(repo_id: str, filename: str, size_bytes: int = 10) -> DownloadSpec:
     """Single-checkpoint DownloadSpec (first/only variant = default)."""
     return DownloadSpec(
         repo_id=repo_id,
-        variants=[DownloadVariant(id="default", label="Default", filename=filename, size_bytes=size_bytes)],
+        variants=[DownloadVariant(id="default", label="Default", filename=filename, size_bytes=size_bytes, base_model="LTX-2.3")],
     )
 
 
@@ -173,6 +178,7 @@ class FakeLTXAPIClient:
             {
                 "api_key": api_key,
                 "file_path": file_path,
+                "contents": Path(file_path).read_bytes(),
             }
         )
         if self.raise_on_upload_file is not None:
@@ -191,6 +197,7 @@ class FakeLTXAPIClient:
         fps: float,
         generate_audio: bool,
         camera_motion: VideoCameraMotion = "none",
+        enhance_prompt: bool = True,
     ) -> bytes:
         self.text_to_video_calls.append(
             {
@@ -202,6 +209,7 @@ class FakeLTXAPIClient:
                 "fps": fps,
                 "generate_audio": generate_audio,
                 "camera_motion": camera_motion,
+                "enhance_prompt": enhance_prompt,
             }
         )
         if self.raise_on_text_to_video is not None:
@@ -221,6 +229,7 @@ class FakeLTXAPIClient:
         generate_audio: bool,
         camera_motion: VideoCameraMotion = "none",
         last_frame_uri: str | None = None,
+        enhance_prompt: bool = True,
     ) -> bytes:
         self.image_to_video_calls.append(
             {
@@ -234,6 +243,7 @@ class FakeLTXAPIClient:
                 "fps": fps,
                 "generate_audio": generate_audio,
                 "camera_motion": camera_motion,
+                "enhance_prompt": enhance_prompt,
             }
         )
         if self.raise_on_image_to_video is not None:
@@ -250,6 +260,7 @@ class FakeLTXAPIClient:
         model: str,
         resolution: str,
         last_frame_uri: str | None = None,
+        enhance_prompt: bool = True,
     ) -> bytes:
         self.audio_to_video_calls.append(
             {
@@ -260,6 +271,7 @@ class FakeLTXAPIClient:
                 "last_frame_uri": last_frame_uri,
                 "model": model,
                 "resolution": resolution,
+                "enhance_prompt": enhance_prompt,
             }
         )
         if self.raise_on_audio_to_video is not None:
@@ -403,9 +415,10 @@ class FakeModelDownloader:
         local_dir: str,
         token: str | None,
         on_progress: Callable[[int], None] | None = None,
+        revision: str | None = None,
     ) -> Path:
         self._raise_if_needed()
-        self.calls.append({"kind": "file", "repo_id": repo_id, "filename": filename, "local_dir": local_dir, "token": token, "on_progress": on_progress})
+        self.calls.append({"kind": "file", "repo_id": repo_id, "filename": filename, "local_dir": local_dir, "token": token, "on_progress": on_progress, **({"revision": revision} if revision else {})})
 
         if on_progress is not None:
             on_progress(512)
@@ -423,6 +436,7 @@ class FakeModelDownloader:
         token: str | None,
         on_progress: Callable[[int], None] | None = None,
         allow_patterns: Sequence[str] | None = None,
+        revision: str | None = None,
     ) -> Path:
         self._raise_if_needed()
         self.calls.append(
@@ -432,6 +446,7 @@ class FakeModelDownloader:
                 "local_dir": local_dir,
                 "on_progress": on_progress,
                 "allow_patterns": list(allow_patterns) if allow_patterns else None,
+                **({"revision": revision} if revision else {}),
             }
         )
 
@@ -460,9 +475,9 @@ class FakeLoraCatalogProvider:
                     requires_hf_login=True,
                     input=InputSpec(kind="image"),
                     preprocessing=[PreprocessingStep(utility="image_to_frames", params={})],
-                    controls=[IcLoraControl(id="duration", label="Duration", default=5, options=[5, 8])],
+                    controls=[IcLoraControl(id="duration", label="Duration", default=5, options=[5, 8, 20])],
                     instructions=[InstructionSection(kind="summary", title="What it does", body="use it")],
-                    default_settings=IcLoraSettings(skip_stage_2=True),
+                    default_settings=IcLoraSettings(skip_stage_2=True, resolution_factor=1.5),
                 ),
                 IcLoraCatalogItem(
                     id="colorize-v1",
@@ -473,7 +488,7 @@ class FakeLoraCatalogProvider:
                     input=InputSpec(kind="video"),
                     preprocessing=[],
                     instructions=[InstructionSection(kind="summary", title="What it does", body="use it")],
-                    default_settings=IcLoraSettings(skip_stage_2=True),
+                    default_settings=IcLoraSettings(skip_stage_2=True, resolution_factor=1.5),
                 ),
                 IcLoraCatalogItem(
                     id="outpaint-v1",
@@ -486,7 +501,7 @@ class FakeLoraCatalogProvider:
                     preprocessing=[PreprocessingStep(utility="outpaint_canvas", params={})],
                     controls=[IcLoraControl(id="outpaint_pads", kind="position_canvas", label="Canvas")],
                     instructions=[InstructionSection(kind="summary", title="What it does", body="use it")],
-                    default_settings=IcLoraSettings(skip_stage_2=True),
+                    default_settings=IcLoraSettings(skip_stage_2=True, resolution_factor=1.5),
                 ),
                 IcLoraCatalogItem(
                     id="refimg-v1",
@@ -498,7 +513,7 @@ class FakeLoraCatalogProvider:
                     input=InputSpec(kind="video"),
                     preprocessing=[],
                     instructions=[InstructionSection(kind="summary", title="What it does", body="use it")],
-                    default_settings=IcLoraSettings(skip_stage_2=True),
+                    default_settings=IcLoraSettings(skip_stage_2=True, resolution_factor=1.5),
                 ),
                 IcLoraCatalogItem(
                     id="multi-v1",
@@ -507,15 +522,15 @@ class FakeLoraCatalogProvider:
                     download=DownloadSpec(
                         repo_id="org/multi",
                         variants=[
-                            DownloadVariant(id="strong", label="Strong", filename="strong.safetensors", size_bytes=10),
-                            DownloadVariant(id="light", label="Light", filename="light.safetensors", size_bytes=5),
+                            DownloadVariant(id="strong", label="Strong", filename="strong.safetensors", size_bytes=10, base_model="LTX-2.3"),
+                            DownloadVariant(id="light", label="Light", filename="light.safetensors", size_bytes=5, base_model="LTX-2.3"),
                         ],
                     ),
                     requires_hf_login=False,
                     input=InputSpec(kind="video"),
                     preprocessing=[],
                     instructions=[InstructionSection(kind="summary", title="What it does", body="use it")],
-                    default_settings=IcLoraSettings(skip_stage_2=True),
+                    default_settings=IcLoraSettings(skip_stage_2=True, resolution_factor=1.5),
                 ),
             ],
             loras=[
@@ -528,6 +543,155 @@ class FakeLoraCatalogProvider:
                     trigger="F3ltCut0u7",
                     trigger_placement="anywhere",
                     tags=["style"],
+                    recommended_strength=1.0,
+                ),
+                # Matches the real catalog id the "cozy-felt" recipe maps to, so
+                # create_lora_recipe can resolve + gate it in tests.
+                LoraCatalogItem(
+                    id="cozy-felt-style",
+                    name="Cozy Felt Style",
+                    description="d",
+                    download=_dl("vrg/felt-style", "CozyFelt.safetensors", size_bytes=20),
+                    requires_hf_login=False,
+                    trigger="F3ltCut0u7",
+                    trigger_placement="anywhere",
+                    tags=["style"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="dolly-in",
+                    name="Dolly In",
+                    description="d",
+                    download=_dl(
+                        "Lightricks/LTX-2-19b-LoRA-Camera-Control-Dolly-In",
+                        "ltx-2-19b-lora-camera-control-dolly-in.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=True,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="claymation-style",
+                    name="Claymation Style",
+                    description="d",
+                    download=_dl("vrg/clay", "Claymation.safetensors", size_bytes=20),
+                    requires_hf_login=False,
+                    tags=["style"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="fantasy-painterly-style",
+                    name="Fantasy Painterly Style",
+                    description="d",
+                    download=_dl("vrg/paint", "Fantasy_Painterly.safetensors", size_bytes=20),
+                    requires_hf_login=False,
+                    tags=["style"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="paper-cutout-style",
+                    name="Paper Cut-Out Style",
+                    description="d",
+                    download=_dl("vrg/paper", "PaperCutOutStyle.safetensors", size_bytes=20),
+                    requires_hf_login=False,
+                    tags=["style"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="cinemagraph-motion",
+                    name="Cinemagraph Motion",
+                    description="d",
+                    download=_dl(
+                        "Lightricks/LTX-2.3-22b-LoRA-Cinemagraph",
+                        "ltx-2.3-22b-lora-cinemagraph-0.9.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=True,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="jib-up",
+                    name="Jib Up",
+                    description="d",
+                    download=_dl(
+                        "Lightricks/LTX-2-19b-LoRA-Camera-Control-Jib-Up",
+                        "ltx-2-19b-lora-camera-control-jib-up.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=True,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="jib-down",
+                    name="Jib Down",
+                    description="d",
+                    download=_dl(
+                        "Lightricks/LTX-2-19b-LoRA-Camera-Control-Jib-Down",
+                        "ltx-2-19b-lora-camera-control-jib-down.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=True,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="dolly-out",
+                    name="Dolly Out",
+                    description="d",
+                    download=_dl(
+                        "Lightricks/LTX-2-19b-LoRA-Camera-Control-Dolly-Out",
+                        "ltx-2-19b-lora-camera-control-dolly-out.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=True,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="fpv-motion",
+                    name="FPV Motion",
+                    description="d",
+                    download=_dl("chsengni/fpv", "ltx2.3_fpv_motion.safetensors", size_bytes=20),
+                    requires_hf_login=False,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="openwheel-tcam-style",
+                    name="Open-Wheel Motorsport T-Cam",
+                    description="d",
+                    download=_dl(
+                        "mxturbo/tcam",
+                        "openwheel-t-cam-ltx2.3_000000500.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=False,
+                    tags=["style"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="transition",
+                    name="Transition",
+                    description="d",
+                    download=_dl("joyfox/transition", "ltx2.3-transition.safetensors", size_bytes=20),
+                    requires_hf_login=False,
+                    tags=["motion"],
+                    recommended_strength=1.0,
+                ),
+                LoraCatalogItem(
+                    id="vbvr",
+                    name="VBVR",
+                    description="d",
+                    download=_dl(
+                        "LiconStudio/vbvr",
+                        "Ltx2.3-Licon-VBVR-I2V-390K-R32.safetensors",
+                        size_bytes=20,
+                    ),
+                    requires_hf_login=False,
+                    tags=["motion"],
                     recommended_strength=1.0,
                 ),
             ],
@@ -577,8 +741,9 @@ class FakeCapture:
 
 
 class FakeWriter:
-    def __init__(self, path: str) -> None:
+    def __init__(self, path: str, fps: float = 0.0) -> None:
         self.path = Path(path)
+        self.fps = fps
         self.frames: list[Any] = []
         self.released = False
 
@@ -639,12 +804,21 @@ class FakeVideoProcessor:
         return f"jpeg:{frame}".encode("utf-8")
 
     def create_writer(self, path: str, fourcc: str, fps: float, size: tuple[int, int]) -> FakeWriter:  # noqa: ARG002
-        writer = FakeWriter(path)
+        writer = FakeWriter(path, fps)
         self.writers.append(writer)
         return writer
 
     def release(self, cap_or_writer: FakeCapture | FakeWriter) -> None:
         cap_or_writer.release()
+        if isinstance(cap_or_writer, FakeWriter) and cap_or_writer.frames:
+            frame = cap_or_writer.frames[0]
+            if hasattr(frame, "shape") and len(frame.shape) >= 2:
+                height, width = int(frame.shape[0]), int(frame.shape[1])
+                self.videos[str(cap_or_writer.path)] = FakeCapture(
+                    frames=list(cap_or_writer.frames),
+                    width=width,
+                    height=height,
+                )
 
 
 class _FakeVideoPipelineBase:
@@ -662,6 +836,9 @@ class _FakeVideoPipelineBase:
         self.step_delay_s = 0.0
         self.steps_completed = 0
         self.entered_inference = threading.Event()
+        self.last_streaming_prefetch_count: int | None = None
+        self.last_offload_mode: OffloadMode | None = None
+        self.create_count: int = 0
 
     def _record_generate(self, payload: dict[str, Any]) -> None:
         self.generate_calls.append(payload)
@@ -700,6 +877,7 @@ class FakeFastVideoPipeline(_FakeVideoPipelineBase):
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -710,13 +888,15 @@ class FakeFastVideoPipeline(_FakeVideoPipelineBase):
             gemma_root,
             upsampler_path,
             device,
-            streaming_prefetch_count,
             video_vae_path,
             audio_vae_path,
         )
         pipeline = FakeFastVideoPipeline._singleton
         if pipeline is None:
             raise RuntimeError("FakeFastVideoPipeline singleton is not bound")
+        pipeline.last_streaming_prefetch_count = streaming_prefetch_count
+        pipeline.last_offload_mode = offload_mode
+        pipeline.create_count += 1
         pipeline.create_loras.append(list(loras or []))
         # Recorded so a test can assert which pipeline the handler selected: only the
         # non-distilled checkpoint declares a stage-2 adapter.
@@ -736,6 +916,8 @@ class FakeFastVideoPipeline(_FakeVideoPipelineBase):
         output_path: str,
         *,
         guide_all_images: bool = False,
+        skip_stage_2: bool = False,
+        chunk_pixel_frames: int | None = None,
         negative_prompt: str | None = None,
     ) -> None:
         payload = {
@@ -748,6 +930,9 @@ class FakeFastVideoPipeline(_FakeVideoPipelineBase):
             "images": images,
             "output_path": output_path,
             "guide_all_images": guide_all_images,
+            "skip_stage_2": skip_stage_2,
+            "chunk_pixel_frames": chunk_pixel_frames,
+            "negative_prompt": negative_prompt,
         }
         if self.inference_steps:
             from services.generation_interrupt import raise_if_requested
@@ -849,6 +1034,7 @@ class FakePromptEnhancerPipeline:
         self.created_with: list[dict[str, Any]] = []
         self.enhance_t2v_calls: list[dict[str, Any]] = []
         self.enhance_i2v_calls: list[dict[str, Any]] = []
+        self.enhance_video_frames_calls: list[dict[str, Any]] = []
         self.raise_on_enhance: Exception | None = None
         self.enhanced_prompt: str = "enhanced prompt"
 
@@ -885,6 +1071,33 @@ class FakePromptEnhancerPipeline:
             raise self.raise_on_enhance
         return self.enhanced_prompt
 
+    def enhance_with_video_frames(
+        self,
+        prompt: str,
+        frames: Sequence[SceneFrame],
+        system_prompt: str | None,
+        seed: int,
+        role: VideoRole,
+    ) -> str:
+        # The frame files are temporary, so a test reads what they were while the call runs.
+        self.enhance_video_frames_calls.append(
+            {
+                "prompt": prompt,
+                "frame_times": [frame.time_seconds for frame in frames],
+                "frame_paths": [frame.path for frame in frames],
+                "look_images": sum(1 for frame in frames if frame.is_reference),
+                "look_image_first": bool(frames) and frames[0].is_reference,
+                "look_image_notes": [frame.note for frame in frames if frame.is_reference],
+                "frames_existed": all(Path(frame.path).is_file() for frame in frames),
+                "system_prompt": system_prompt,
+                "seed": seed,
+                "role": role,
+            }
+        )
+        if self.raise_on_enhance is not None:
+            raise self.raise_on_enhance
+        return self.enhanced_prompt
+
 
 class FakeIcLoraPipeline:
     _singleton: ClassVar["FakeIcLoraPipeline | None"] = None
@@ -903,18 +1116,16 @@ class FakeIcLoraPipeline:
         streaming_prefetch_count: int | None,
         lora_strength: float = 1.0,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
+        stage_2_ic_lora: bool = False,
+        tiling: IcLoraTiling | None = None,
     ) -> "FakeIcLoraPipeline":
         del (
-            checkpoint_path,
-            gemma_root,
             upsampler_path,
-            lora_path,
             device,
-            streaming_prefetch_count,
-            lora_strength,
             video_vae_path,
             audio_vae_path,
             duration_head_path,
@@ -922,11 +1133,29 @@ class FakeIcLoraPipeline:
         pipeline = FakeIcLoraPipeline._singleton
         if pipeline is None:
             raise RuntimeError("FakeIcLoraPipeline singleton is not bound")
+        pipeline.last_checkpoint_path = checkpoint_path
+        pipeline.last_gemma_root = gemma_root
+        pipeline.last_lora_path = lora_path
+        pipeline.last_lora_strength = lora_strength
+        pipeline.last_stage_2_ic_lora = stage_2_ic_lora
+        pipeline.last_tiling = tiling
+        pipeline.last_streaming_prefetch_count = streaming_prefetch_count
+        pipeline.last_offload_mode = offload_mode
+        pipeline.create_count += 1
         return pipeline
 
     def __init__(self) -> None:
         self.generate_calls: list[dict[str, Any]] = []
         self.raise_on_generate: Exception | None = None
+        self.last_streaming_prefetch_count: int | None = None
+        self.last_offload_mode: OffloadMode | None = None
+        self.last_checkpoint_path: str | None = None
+        self.last_gemma_root: str | None = None
+        self.last_lora_path: str | None = None
+        self.last_lora_strength: float | None = None
+        self.last_stage_2_ic_lora: bool | None = None
+        self.last_tiling: IcLoraTiling | None = None
+        self.create_count: int = 0
 
     def generate(self, **kwargs: Any) -> None:
         self.generate_calls.append(kwargs)
@@ -1007,6 +1236,7 @@ class FakeA2VPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -1016,7 +1246,6 @@ class FakeA2VPipeline:
             gemma_root,
             upsampler_path,
             device,
-            streaming_prefetch_count,
             video_vae_path,
             audio_vae_path,
             duration_head_path,
@@ -1024,6 +1253,9 @@ class FakeA2VPipeline:
         pipeline = FakeA2VPipeline._singleton
         if pipeline is None:
             raise RuntimeError("FakeA2VPipeline singleton is not bound")
+        pipeline.last_streaming_prefetch_count = streaming_prefetch_count
+        pipeline.last_offload_mode = offload_mode
+        pipeline.create_count += 1
         pipeline.create_loras.append(list(loras or []))
         # Recorded so a test can assert which transformer A2V actually ran on.
         pipeline.create_checkpoints.append(checkpoint_path)
@@ -1037,6 +1269,9 @@ class FakeA2VPipeline:
         self.create_checkpoints: list[str] = []
         self.create_stage_2_loras: list[str | None] = []
         self.raise_on_generate: Exception | None = None
+        self.last_streaming_prefetch_count: int | None = None
+        self.last_offload_mode: OffloadMode | None = None
+        self.create_count: int = 0
 
     def generate(self, **kwargs: Any) -> None:
         self.generate_calls.append(kwargs)
@@ -1062,19 +1297,22 @@ class FakeRetakePipeline:
         device: str | object,
         streaming_prefetch_count: int | None,
         *,
+        offload_mode: OffloadMode,
         loras: list[object] | None = None,
         quantization: object | None = None,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
     ) -> "FakeRetakePipeline":
-        del device, streaming_prefetch_count, loras, quantization
+        del device, loras, quantization
         pipeline = FakeRetakePipeline._singleton
         if pipeline is None:
             raise RuntimeError("FakeRetakePipeline singleton is not bound")
+        pipeline.last_streaming_prefetch_count = streaming_prefetch_count
         pipeline.create_calls.append({
             "checkpoint_path": checkpoint_path,
             "gemma_root": gemma_root,
+            "offload_mode": offload_mode,
             "video_vae_path": video_vae_path,
             "audio_vae_path": audio_vae_path,
             "duration_head_path": duration_head_path,
@@ -1087,6 +1325,7 @@ class FakeRetakePipeline:
         self.extend_calls: list[dict[str, Any]] = []
         self.raise_on_generate: Exception | None = None
         self.raise_on_extend: Exception | None = None
+        self.last_streaming_prefetch_count: int | None = None
 
     def generate(self, **kwargs: Any) -> None:
         self.generate_calls.append(kwargs)
@@ -1095,7 +1334,11 @@ class FakeRetakePipeline:
 
         output_path = Path(kwargs["output_path"])
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(b"fake-retake-video")
+        source = Path(kwargs.get("video_path", ""))
+        if source.is_file():
+            shutil.copy2(source, output_path)
+        else:
+            output_path.write_bytes(b"fake-retake-video")
 
     def extend(self, **kwargs: Any) -> None:
         self.extend_calls.append(kwargs)
@@ -1104,7 +1347,11 @@ class FakeRetakePipeline:
 
         output_path = Path(kwargs["output_path"])
         output_path.parent.mkdir(parents=True, exist_ok=True)
-        output_path.write_bytes(b"fake-extend-video")
+        src = Path(str(kwargs.get("video_path") or ""))
+        if src.is_file():
+            shutil.copy2(src, output_path)
+        else:
+            output_path.write_bytes(b"fake-extend-video")
 
 
 class FakeTextEncoder:
@@ -1158,12 +1405,13 @@ class FakeHdrPipeline:
         device: str | object,
         streaming_prefetch_count: int | None,
         *,
+        offload_mode: object,
         hdr_lora_path: str,
         scene_embeddings_path: str,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
     ) -> "FakeHdrPipeline":
-        del checkpoint_path, gemma_root, upsampler_path, device, streaming_prefetch_count
+        del checkpoint_path, gemma_root, upsampler_path, device, streaming_prefetch_count, offload_mode
         del video_vae_path, audio_vae_path
         pipeline = FakeHdrPipeline._singleton
         if pipeline is None:
@@ -1371,6 +1619,8 @@ def _write_tone_wav(path: Path, duration: float, sample_rate: int, level_dbfs: f
 
 @dataclass
 class FakeServices:
+    assistant_provider: FakeAssistantProvider = field(default_factory=FakeAssistantProvider)
+    assistant_models: FakeAssistantModels = field(default_factory=FakeAssistantModels)
     http: FakeHTTPClient = field(default_factory=FakeHTTPClient)
     gpu_cleaner: FakeGpuCleaner = field(default_factory=FakeGpuCleaner)
     model_downloader: FakeModelDownloader = field(default_factory=FakeModelDownloader)

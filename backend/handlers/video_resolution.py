@@ -1,13 +1,14 @@
 """Local source-video prep shared by the retake and extend local paths.
 
 The local pipeline needs width/height divisible by 32 and a frame count of the form
-``8k+1``. Rather than rejecting inputs that don't comply (standard 1080p isn't ÷32 in
-height; arbitrary clips rarely land on 8k+1), we correct both: snap resolution down to a
-÷32 size (never above source) and trim the frame count down to the nearest ``8k+1``.
+``8k+1``. GenSpace snaps a requested size down to that grid. Home retake and extend
+keep the picture size and letterbox up to the next multiple of 32, then crop the
+bars off after generation. Frame count is always trimmed down to the nearest ``8k+1``.
 """
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -76,15 +77,121 @@ def correct_resolution(
     return width, height
 
 
+# Home/queued Retake and Extend fit inside the 1080p cell (1920×1088), or the 4K cell while
+# ``highResVideoToVideo`` is on. The short edge is on the ÷32 grid, so a clip that is already on it
+# is not shrunk. A 3840×2160 picture is letterboxed up to 3840×2176, then cropped back.
+_1080P_EDIT_BOX = (1920, 1088)
+_2160P_EDIT_BOX = (3840, 2176)
+
+
+@dataclass(frozen=True)
+class SpatialLetterbox:
+    """Picture rect centered on the ÷32 canvas the model actually encodes."""
+
+    content_width: int
+    content_height: int
+    canvas_width: int
+    canvas_height: int
+    left: int
+    top: int
+
+    @property
+    def right(self) -> int:
+        return self.canvas_width - self.content_width - self.left
+
+    @property
+    def bottom(self) -> int:
+        return self.canvas_height - self.content_height - self.top
+
+
+def generation_letterbox(width: int, height: int) -> SpatialLetterbox:
+    """Pad ``width``×``height`` up to the next multiple of 32, split evenly.
+
+    An odd remainder gives the extra pixel to the right or the bottom.
+    """
+    canvas_width = ((width + _SPATIAL_FACTOR - 1) // _SPATIAL_FACTOR) * _SPATIAL_FACTOR
+    canvas_height = ((height + _SPATIAL_FACTOR - 1) // _SPATIAL_FACTOR) * _SPATIAL_FACTOR
+    pad_x = canvas_width - width
+    pad_y = canvas_height - height
+    return SpatialLetterbox(
+        content_width=width,
+        content_height=height,
+        canvas_width=canvas_width,
+        canvas_height=canvas_height,
+        left=pad_x // 2,
+        top=pad_y // 2,
+    )
+
+
+def cap_edit_size(width: int, height: int, *, high_res: bool = False) -> tuple[int, int]:
+    """Fit inside local 1080p (4K with ``high_res``) without upscaling or changing aspect.
+
+    Home/queued Retake and Extend opt into this. GenSpace ``resolve_target_resolution``
+    does not — it keeps the requested (or source) size after the ÷32 snap.
+    """
+    long_edge, short_edge = _2160P_EDIT_BOX if high_res else _1080P_EDIT_BOX
+    max_w, max_h = (long_edge, short_edge) if width >= height else (short_edge, long_edge)
+    scale = min(max_w / width, max_h / height, 1.0)
+    if scale >= 1.0:
+        return width, height
+    return max(1, round(width * scale)), max(1, round(height * scale))
+
+
+def resolve_home_edit_size(
+    requested_width: int | None,
+    requested_height: int | None,
+    source_width: int,
+    source_height: int,
+    *,
+    high_res: bool = False,
+) -> tuple[int, int]:
+    """Home Retake/Extend picture size, before the ÷32 letterbox.
+
+    A missing request keeps the source. The size cap still applies, and the
+    result is never larger than the source. Callers pad this with
+    ``generation_letterbox`` for the model and crop back to this size.
+    """
+    width = source_width if requested_width is None or requested_height is None else requested_width
+    height = source_height if requested_width is None or requested_height is None else requested_height
+    width, height = cap_edit_size(width, height, high_res=high_res)
+    return min(width, source_width), min(height, source_height)
+
+
+def resolve_requested_home_edit_size(
+    requested: TargetResolution | None,
+    source_width: int,
+    source_height: int,
+    *,
+    high_res: bool = False,
+) -> tuple[int, int]:
+    """Home size for an optional request resolution (None keeps the source).
+
+    Object-typed twin of ``resolve_home_edit_size`` for params-carrying
+    callers (executors, create-time preflights); the matrix passes candidate
+    ints to ``resolve_home_edit_size`` directly.
+    """
+    return resolve_home_edit_size(
+        None if requested is None else requested.width,
+        None if requested is None else requested.height,
+        source_width,
+        source_height,
+        high_res=high_res,
+    )
+
+
 def resolve_target_resolution(
     resolution: TargetResolution | None,
     source_width: int,
     source_height: int,
 ) -> tuple[int, int]:
     """Resolve the effective output size: the requested resolution if given, else the
-    source — always corrected to a valid (÷32, not-upscaled) size."""
+    source — always corrected to a valid (÷32, not-upscaled) size.
+    """
     target_width = resolution.width if resolution else source_width
     target_height = resolution.height if resolution else source_height
     return correct_resolution(
-        target_width, target_height, source_width=source_width, source_height=source_height
+        target_width,
+        target_height,
+        source_width=source_width,
+        source_height=source_height,
     )

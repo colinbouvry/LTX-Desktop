@@ -13,6 +13,7 @@ import tempfile
 from pathlib import Path
 
 import torch
+from typing import TYPE_CHECKING
 
 from api_types import ImageConditioningInput
 from services.a2v_pipeline.a2v_audio import prepare_conditioning_audio, trim_audio_to_clip
@@ -20,10 +21,12 @@ from services.ltx_pipeline_common import (
     auto_tiling_config,
     build_model_paths,
     encode_video_output,
-    offload_mode_for_prefetch_count,
     video_chunks_number,
 )
 from services.services_utils import device_supports_fp8
+
+if TYPE_CHECKING:
+    from ltx_pipelines.utils.types import OffloadMode
 
 
 class LTXQualityA2VPipeline:
@@ -38,6 +41,7 @@ class LTXQualityA2VPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -49,6 +53,7 @@ class LTXQualityA2VPipeline:
             upsampler_path=upsampler_path,
             device=device,
             streaming_prefetch_count=streaming_prefetch_count,
+            offload_mode=offload_mode,
             loras=loras or [],
             video_vae_path=video_vae_path,
             audio_vae_path=audio_vae_path,
@@ -65,6 +70,7 @@ class LTXQualityA2VPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -114,7 +120,7 @@ class LTXQualityA2VPipeline:
             loras=lora_entries,
             device=device,
             quantization=build_fp8_cast_policy(checkpoint_path) if device_supports_fp8(device) else None,
-            offload_mode=offload_mode_for_prefetch_count(streaming_prefetch_count, device),
+            offload_mode=offload_mode,
         )
 
     @torch.inference_mode()
@@ -150,7 +156,7 @@ class LTXQualityA2VPipeline:
                 Path(scratch),
                 min_duration=num_frames / frame_rate + audio_start_time + 0.5,
             )
-            video, audio, resolved_tiling = self.pipeline(
+            result = self.pipeline(
                 prompt=prompt,
                 negative_prompt=negative_prompt,
                 seed=seed,
@@ -166,12 +172,12 @@ class LTXQualityA2VPipeline:
                 audio_max_duration=audio_max_duration,
                 tiling_config=auto_tiling_config(),
             )
-            chunks = video_chunks_number(num_frames, resolved_tiling)
+            chunks = video_chunks_number(result.num_frames, result.tiling_config)
             # The soundtrack comes back as decoded -- the padded copy -- and would run on
             # past the last frame; cut it to the clip, as the distilled path does.
             encode_video_output(
-                video=video,
-                audio=trim_audio_to_clip(audio, num_frames, frame_rate),
+                video=result.video,
+                audio=trim_audio_to_clip(result.audio, num_frames, frame_rate),
                 fps=int(frame_rate),
                 output_path=output_path,
                 video_chunks_number_value=chunks,

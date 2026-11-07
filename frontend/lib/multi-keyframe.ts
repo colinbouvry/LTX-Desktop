@@ -1,5 +1,6 @@
 import { clampKeyframeStrength, DEFAULT_KEYFRAME_STRENGTH } from './keyframe-strength.ts'
 import { pickFreeFrameIndex } from './keyframe-timeline.ts'
+import { randomUUID } from './random-uuid.ts'
 
 export {
   clampKeyframeStrength,
@@ -23,7 +24,7 @@ export function appendKeyframePaths(
   lastFrame: number,
   preferredFrame: number,
   maxCount: number,
-  createId: () => string = () => crypto.randomUUID(),
+  createId: () => string = randomUUID,
 ): KeyframeItem[] {
   const next = [...keyframes]
   for (const path of paths) {
@@ -93,7 +94,7 @@ export function toPersistedKeyframes(
 
 export function fromPersistedKeyframes(
   keyframes: readonly { path: string; frameIndex: number; strength?: number }[],
-  createId: () => string = () => crypto.randomUUID(),
+  createId: () => string = randomUUID,
 ): KeyframeItem[] {
   return keyframes.map(({ path, frameIndex, strength }) => ({
     id: createId(),
@@ -107,14 +108,17 @@ export function videoGenerationModeFromInputs({
   keyframes,
   audioUrl,
   imageUrl,
+  lastImageUrl,
 }: {
   keyframes?: readonly unknown[] | null
   audioUrl?: string | null
   imageUrl?: string | null
+  lastImageUrl?: string | null
 }): 'multi-keyframe' | 'audio-to-video' | 'image-to-video' | 'text-to-video' {
+  // Same order as backend video_generation_feature.
   if (keyframes && keyframes.length > 0) return 'multi-keyframe'
   if (audioUrl) return 'audio-to-video'
-  if (imageUrl) return 'image-to-video'
+  if (imageUrl || lastImageUrl) return 'image-to-video'
   return 'text-to-video'
 }
 

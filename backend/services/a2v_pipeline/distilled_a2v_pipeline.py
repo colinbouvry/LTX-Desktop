@@ -8,18 +8,36 @@ video-only denoising with frozen audio, returning original audio).
 from __future__ import annotations
 
 from collections.abc import Iterator, Sequence
+from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
 import torch
 
-from services.a2v_pipeline.a2v_audio import match_audio_channels
-from services.ltx_pipeline_common import offload_mode_for_prefetch_count
+from services.audio_channels import stereo_waveform
 from services.services_utils import AudioOrNone, TilingConfigType
 
 if TYPE_CHECKING:
+    from ltx_core.conditioning import ConditioningItem
     from ltx_core.loader.primitives import LoraPathStrengthAndSDOps
-    from ltx_pipelines.utils.args import ImageConditioningInput as LtxImageInput
+    from ltx_core.types import Audio as LtxAudio
+    from ltx_pipelines.chunks import Chunk, ChunkConfig, DecodedChunk
     from ltx_pipelines.utils.model_paths import ModelPaths
+    from ltx_pipelines.utils.types import ImageConditioningInput as LtxImageInput
+    from ltx_pipelines.utils.types import OffloadMode
+
+
+@dataclass(frozen=True)
+class _A2VInputs:
+    """What both run paths need after the prompt, the stills and the source audio are encoded."""
+
+    images: list[LtxImageInput]
+    generator: torch.Generator
+    noiser: Any
+    video_context: torch.Tensor
+    audio_context: torch.Tensor
+    decoded_audio: LtxAudio
+    encoded_audio_latent: torch.Tensor
+    audio_spec: Any
 
 
 class _ImageCrfResolver(Protocol):
@@ -31,7 +49,7 @@ def resolve_image_conditionings(
     image_conditioner: _ImageCrfResolver,
 ) -> list[LtxImageInput]:
     """Build LTX image inputs and fill checkpoint CRF via ImageConditioner.resolve_crf."""
-    from ltx_pipelines.utils.args import ImageConditioningInput as LtxImageInput
+    from ltx_pipelines.utils.types import ImageConditioningInput as LtxImageInput
 
     ltx_images = [LtxImageInput(path, frame_idx, strength) for path, frame_idx, strength in images]
     return image_conditioner.resolve_crf(ltx_images)
@@ -83,6 +101,8 @@ class DistilledA2VPipeline:
         device: torch.device | None = None,
         quantization: Any | None = None,
         streaming_prefetch_count: int | None = None,
+        *,
+        offload_mode: OffloadMode,
     ) -> None:
         from ltx_pipelines.utils.blocks import (
             AudioConditioner,
@@ -99,7 +119,6 @@ class DistilledA2VPipeline:
 
         self.device = device
         self.dtype = torch.bfloat16
-        offload_mode = offload_mode_for_prefetch_count(streaming_prefetch_count, device)
 
         self.prompt_encoder = PromptEncoder(
             model_paths, self.dtype, device, offload_mode=offload_mode,
@@ -125,6 +144,77 @@ class DistilledA2VPipeline:
             model_paths.video_vae(), self.dtype, device,
         )
 
+    def _prepare(
+        self,
+        *,
+        prompt: str,
+        seed: int,
+        height: int,
+        width: int,
+        num_frames: int,
+        frame_rate: float,
+        images: list[tuple[str, int, float]],
+        audio_path: str,
+        audio_start_time: float,
+        audio_max_duration: float | None,
+    ) -> _A2VInputs:
+        """Validate, encode the prompt, the stills and the source audio. Shared by both run paths."""
+        from ltx_core.components.noisers import GaussianNoiser
+        from ltx_core.model.audio_vae import encode_audio as vae_encode_audio
+        from ltx_core.types import AudioLatentShape
+        from ltx_pipelines.utils.helpers import assert_resolution
+        from ltx_pipelines.utils.media_io import decode_audio_from_file
+        from ltx_pipelines.utils.types import ModalitySpec
+
+        assert_resolution(height=height, width=width, is_two_stage=True)
+
+        ltx_images = resolve_image_conditionings(images, self.image_conditioner)
+        generator = torch.Generator(device=self.device).manual_seed(seed)
+        noiser = GaussianNoiser(generator=generator)
+
+        # Text encode (positive only).
+        (ctx_p,) = self.prompt_encoder([prompt])
+        video_context = ctx_p.video_encoding
+        audio_context = ctx_p.audio_encoding
+        assert audio_context is not None, "A2V pipeline requires audio context from text encoder"
+
+        # Audio encode.
+        decoded_audio = decode_audio_from_file(audio_path, self.device, audio_start_time, audio_max_duration)
+        assert decoded_audio is not None, "Audio file contains no audio stream"
+        decoded_audio = replace(
+            decoded_audio,
+            waveform=stereo_waveform(decoded_audio.waveform),
+        )
+        encoded_audio_latent = self.audio_conditioner(
+            lambda enc: vae_encode_audio(decoded_audio, cast(Any, enc), None)
+        )
+        audio_shape = AudioLatentShape.from_duration(batch=1, duration=num_frames / frame_rate, channels=8, mel_bins=16)
+        target_frames = audio_shape.frames
+        if encoded_audio_latent.shape[2] < target_frames:
+            pad_size = target_frames - encoded_audio_latent.shape[2]
+            encoded_audio_latent = torch.nn.functional.pad(encoded_audio_latent, (0, 0, 0, pad_size))
+        else:
+            encoded_audio_latent = encoded_audio_latent[:, :, :target_frames]
+
+        # The same frozen, unnoised source audio drives both stages.
+        audio_spec = ModalitySpec(
+            latent=encoded_audio_latent,
+            conditioning_fps=frame_rate,
+            context=audio_context,
+            frozen=True,
+            noise_scale=0.0,
+        )
+        return _A2VInputs(
+            images=ltx_images,
+            generator=generator,
+            noiser=noiser,
+            video_context=video_context,
+            audio_context=audio_context,
+            decoded_audio=decoded_audio,
+            encoded_audio_latent=encoded_audio_latent,
+            audio_spec=audio_spec,
+        )
+
     @torch.inference_mode()
     def __call__(
         self,
@@ -140,53 +230,35 @@ class DistilledA2VPipeline:
         audio_max_duration: float | None = None,
         tiling_config: TilingConfigType | None = None,
     ) -> tuple[Iterator[torch.Tensor], AudioOrNone]:
-        from ltx_core.components.noisers import GaussianNoiser
-        from ltx_core.model.audio_vae import encode_audio as vae_encode_audio
-        from ltx_core.types import Audio, AudioLatentShape
+        from ltx_core.types import Audio
         from ltx_pipelines.utils.constants import DISTILLED_SIGMA_VALUES, STAGE_2_DISTILLED_SIGMA_VALUES
         from ltx_pipelines.utils.denoisers import SimpleDenoiser
-        from ltx_pipelines.utils.helpers import assert_resolution
-        from ltx_pipelines.utils.media_io import decode_audio_from_file
-        from ltx_pipelines.utils.types import ModalitySpec
+        from ltx_pipelines.utils.helpers import create_initial_video_latent
+        from ltx_pipelines.utils.types import ModalitySpec, VideoAudio
 
-        assert_resolution(height=height, width=width, is_two_stage=True)
-
-        ltx_images = resolve_image_conditionings(images, self.image_conditioner)
-        generator = torch.Generator(device=self.device).manual_seed(seed)
-        noiser = GaussianNoiser(generator=generator)
-        dtype = torch.bfloat16
-
-        # Text encode (positive only).
-        (ctx_p,) = self.prompt_encoder([prompt])
-        video_context = ctx_p.video_encoding
-        audio_context = ctx_p.audio_encoding
-        assert audio_context is not None, "A2V pipeline requires audio context from text encoder"
-
-        # Audio encode.
-        decoded_audio = decode_audio_from_file(audio_path, self.device, audio_start_time, audio_max_duration)
-        assert decoded_audio is not None, "Audio file contains no audio stream"
-        # Two consumers need stereo and neither says so until far too late: the audio VAE's
-        # first conv (in_channels=2) fails on a one-plane spectrogram, and the muxer at the
-        # end of generate() asserts (2, N) after the whole denoise has run. A mono wav --
-        # a synthesized line, a voice memo -- used to hit one or the other. Upmixed once, here.
-        decoded_audio = match_audio_channels(decoded_audio, 2)
-        encoded_audio_latent = self.audio_conditioner(
-            lambda enc: vae_encode_audio(decoded_audio, cast(Any, enc), None)
+        run = self._prepare(
+            prompt=prompt,
+            seed=seed,
+            height=height,
+            width=width,
+            num_frames=num_frames,
+            frame_rate=frame_rate,
+            images=images,
+            audio_path=audio_path,
+            audio_start_time=audio_start_time,
+            audio_max_duration=audio_max_duration,
         )
-        audio_shape = AudioLatentShape.from_duration(batch=1, duration=num_frames / frame_rate, channels=8, mel_bins=16)
-        target_frames = audio_shape.frames
-        if encoded_audio_latent.shape[2] < target_frames:
-            pad_size = target_frames - encoded_audio_latent.shape[2]
-            encoded_audio_latent = torch.nn.functional.pad(encoded_audio_latent, (0, 0, 0, pad_size))
-        else:
-            encoded_audio_latent = encoded_audio_latent[:, :, :target_frames]
+        dtype = torch.bfloat16
+        video_context, audio_context = run.video_context, run.audio_context
+        decoded_audio = run.decoded_audio
+        audio_spec = run.audio_spec
 
         # Stage 1: Half-resolution video generation with frozen audio.
         stage_1_sigmas = torch.Tensor(DISTILLED_SIGMA_VALUES).to(self.device)
         stage_1_w, stage_1_h = width // 2, height // 2
         stage_1_conditionings = self.image_conditioner(
             lambda enc: encode_stage_image_conditionings(
-                ltx_images,
+                run.images,
                 height=stage_1_h,
                 width=stage_1_w,
                 video_encoder=enc,
@@ -194,24 +266,29 @@ class DistilledA2VPipeline:
                 device=self.device,
             )
         )
-
-        video_state, _ = self.stage(
-            denoiser=SimpleDenoiser(video_context, audio_context),
-            sigmas=stage_1_sigmas,
-            noiser=noiser,
+        stage_1_video_latent = create_initial_video_latent(
             width=stage_1_w,
             height=stage_1_h,
             frames=num_frames,
             fps=frame_rate,
-            video=ModalitySpec(
-                context=video_context,
-                conditionings=stage_1_conditionings,
-            ),
-            audio=ModalitySpec(
-                context=audio_context,
-                frozen=True,
-                noise_scale=0.0,
-                initial_latent=encoded_audio_latent,
+            device=self.device,
+            dtype=dtype,
+            # Transformer latent geometry, not the decoder's tiling scale (2x8x8 on the 2.5 DiffVAE).
+            scale_factors=self.stage.video_scale_factors,
+        )
+
+        video_state, _ = self.stage(
+            denoiser=SimpleDenoiser(video_context, audio_context),
+            sigmas=stage_1_sigmas,
+            noiser=run.noiser,
+            modalities=VideoAudio(
+                video=ModalitySpec(
+                    latent=stage_1_video_latent,
+                    conditioning_fps=frame_rate,
+                    context=video_context,
+                    conditionings=stage_1_conditionings,
+                ),
+                audio=audio_spec,
             ),
         )
 
@@ -223,7 +300,7 @@ class DistilledA2VPipeline:
         stage_2_sigmas = torch.Tensor(STAGE_2_DISTILLED_SIGMA_VALUES).to(self.device)
         stage_2_conditionings = self.image_conditioner(
             lambda enc: encode_stage_image_conditionings(
-                ltx_images,
+                run.images,
                 height=height,
                 width=width,
                 video_encoder=enc,
@@ -235,28 +312,22 @@ class DistilledA2VPipeline:
         video_state, _ = self.stage(
             denoiser=SimpleDenoiser(video_context, audio_context),
             sigmas=stage_2_sigmas,
-            noiser=noiser,
-            width=width,
-            height=height,
-            frames=num_frames,
-            fps=frame_rate,
-            video=ModalitySpec(
-                context=video_context,
-                conditionings=stage_2_conditionings,
-                noise_scale=stage_2_sigmas[0].item(),
-                initial_latent=upscaled_video_latent,
-            ),
-            audio=ModalitySpec(
-                context=audio_context,
-                frozen=True,
-                noise_scale=0.0,
-                initial_latent=encoded_audio_latent,
+            noiser=run.noiser,
+            modalities=VideoAudio(
+                video=ModalitySpec(
+                    latent=upscaled_video_latent,
+                    conditioning_fps=frame_rate,
+                    context=video_context,
+                    conditionings=stage_2_conditionings,
+                    noise_scale=stage_2_sigmas[0].item(),
+                ),
+                audio=audio_spec,
             ),
         )
 
         # Decode video; return original audio (not VAE-decoded) for fidelity.
         assert video_state is not None
-        decoded_video = self.video_decoder(video_state.latent, tiling_config, generator)
+        decoded_video = self.video_decoder(video_state.latent, tiling_config, run.generator)
 
         # Trim waveform to target video duration so the muxed output doesn't
         # extend beyond the generated video frames.
@@ -265,3 +336,102 @@ class DistilledA2VPipeline:
         original_audio = Audio(waveform=trimmed_waveform, sampling_rate=decoded_audio.sampling_rate)
 
         return decoded_video, original_audio
+
+    @torch.inference_mode()
+    def stream_chunks(
+        self,
+        prompt: str,
+        seed: int,
+        height: int,
+        width: int,
+        num_frames: int,
+        frame_rate: float,
+        images: list[tuple[str, int, float]],
+        audio_path: str,
+        chunk_config: ChunkConfig,
+        audio_start_time: float = 0.0,
+        audio_max_duration: float | None = None,
+        tiling_config: TilingConfigType | None = None,
+    ) -> Iterator[DecodedChunk]:
+        """The same two stages in overlapping temporal windows, as ``a2vid_two_stage`` does it.
+
+        Each window takes its slice of the frozen source audio. The decoded windows carry
+        the matching slice of the original waveform, so the stitched track stays contiguous.
+        """
+        from ltx_core.types import Audio, VideoPixelShape
+        from ltx_pipelines.chunks import (
+            decode_chunks,
+            denoise_chunks,
+            generate_uniform_chunks,
+            replace_chunks_audio,
+            spatially_upsample_chunks,
+        )
+        from ltx_pipelines.chunks.conditionings import (
+            assert_image_frames_in_clip,
+            image_conditionings_for_chunk,
+            images_for_chunk,
+        )
+        from ltx_pipelines.utils.constants import DISTILLED_SIGMA_VALUES, STAGE_2_DISTILLED_SIGMA_VALUES
+        from ltx_pipelines.utils.types import VideoAudio
+
+        run = self._prepare(
+            prompt=prompt,
+            seed=seed,
+            height=height,
+            width=width,
+            num_frames=num_frames,
+            frame_rate=frame_rate,
+            images=images,
+            audio_path=audio_path,
+            audio_start_time=audio_start_time,
+            audio_max_duration=audio_max_duration,
+        )
+        assert_image_frames_in_clip(run.images, num_frames)
+
+        def make_video_conditionings(chunk: Chunk) -> list[ConditioningItem]:
+            if chunk.video is None or not images_for_chunk(chunk, run.images):
+                return []
+            return self.image_conditioner(
+                lambda enc: image_conditionings_for_chunk(
+                    chunk, images=run.images, video_encoder=enc, color_space=None
+                )
+            )
+
+        chunks = generate_uniform_chunks(
+            target=VideoPixelShape(
+                batch=1, frames=num_frames, height=height // 2, width=width // 2, fps=frame_rate
+            ),
+            context=VideoAudio(video=run.video_context, audio=run.audio_context),
+            device=self.device,
+            dtype=torch.bfloat16,
+            config=chunk_config,
+            video_scale_factors=self.stage.video_scale_factors,
+            audio_latent=run.encoded_audio_latent,
+            make_video_conditionings=make_video_conditionings,
+        )
+        stage_1_sigmas = torch.Tensor(DISTILLED_SIGMA_VALUES).to(self.device)
+        stage_2_sigmas = torch.Tensor(STAGE_2_DISTILLED_SIGMA_VALUES).to(self.device)
+        base = denoise_chunks(
+            chunks, self.stage, sigmas=stage_1_sigmas, noiser=run.noiser, fps=frame_rate, freeze_audio=True
+        )
+        refined = denoise_chunks(
+            spatially_upsample_chunks(base, self.upsampler),
+            self.stage,
+            sigmas=stage_2_sigmas,
+            noiser=run.noiser,
+            fps=frame_rate,
+            freeze_audio=True,
+        )
+        decoded = decode_chunks(
+            refined,
+            self.video_decoder,
+            audio_decoder=None,
+            fps=frame_rate,
+            tiling_config=tiling_config,
+            generator=run.generator,
+            dtype=torch.bfloat16,
+        )
+        source = Audio(
+            waveform=run.decoded_audio.waveform.squeeze(0), sampling_rate=run.decoded_audio.sampling_rate
+        )
+        return replace_chunks_audio(decoded, source, frame_rate)

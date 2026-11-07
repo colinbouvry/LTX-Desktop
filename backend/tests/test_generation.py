@@ -2,20 +2,24 @@
 
 from __future__ import annotations
 
+import logging
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import torch
 
 from _routes._errors import HTTPError
 from api_types import (
     LOCAL_MULTI_KEYFRAME_MAX_COUNT,
     GenerateImageRequest,
+    GenerateVideoCompleteResponse,
     GenerateVideoRequest,
 )
 from frame_math import AutoDurationSpec, compute_num_frames
+from runtime_config.eta import WallTimeEstimate
 from runtime_config.model_download_specs import delete_cp_path, get_ltx_model_spec, resolve_model_path
 from services import generation_interrupt
 from services.generation_interrupt import GenerationCancelledError
@@ -23,6 +27,12 @@ from services.ltx_api_client.ltx_api_client import LTXAPIClientError
 from state.app_state_types import GpuSlot, VideoPipelineState
 from tests.http_error_assertions import assert_http_error
 from tests.fakes.services import FakeFastVideoPipeline
+from runtime_config.video_job_budget import (
+    LOCAL_GENERATION_RAM_SHORTFALL,
+    LOCAL_GENERATION_UNSUPPORTED,
+    LOCAL_GENERATION_UNSUPPORTED_MESSAGE,
+    VIDEO_JOB_TOO_LARGE,
+)
 
 
 @dataclass
@@ -34,6 +44,7 @@ class _FakeEncodingResult:
 
 _API_ENCODING_MODEL_ID = "ltx-2.3-22b-distilled-1.1"
 _LOCAL_2_3 = "ltx-2.3-22b-distilled-1.1"
+_GIB = 1024**3
 
 _T2V_JSON = {
     "prompt": "test",
@@ -64,6 +75,31 @@ def _enable_local_text_encoding(test_state) -> None:
     test_state.state.app_settings.use_local_text_encoder = True
 
 
+def _configure_windows_fast(
+    test_state,
+    *,
+    vram_gib: float,
+    total_ram_gib: float = 48,
+) -> None:
+    test_state.config.system = "Windows"
+    test_state.config.vram_gb = int(vram_gib)
+    test_state.config.vram_bytes = int(vram_gib * _GIB)
+    test_state.config.total_ram_bytes = int(total_ram_gib * _GIB)
+    test_state.config.local_generations_mode = "streaming_models_loading"
+
+
+_LOCAL_CELL_ASPECTS = ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
+
+
+def _below_1440p(cells: dict[str, object]) -> dict[str, object]:
+    return {resolution: cell for resolution, cell in cells.items() if resolution not in ("1440p", "2160p")}
+
+
+def _local_cell(fps_to_durations: dict[str, list[int]]) -> dict[str, object]:
+    """One kept local resolution cell: fps map plus the shared aspect list."""
+    return {"fps_to_durations": fps_to_durations, "aspect_ratios": list(_LOCAL_CELL_ASPECTS)}
+
+
 def _fake_running_generation_state(test_state) -> None:
     pipeline = FakeFastVideoPipeline()
     test_state.state.gpu_slot = GpuSlot(
@@ -71,6 +107,7 @@ def _fake_running_generation_state(test_state) -> None:
             pipeline=pipeline,
             is_compiled=False,
             ltx_model_id="ltx-2.5-22b-distilled",
+            loading_mode="full_models_loading",
         ),
     )
     test_state.generation.start_generation("running")
@@ -148,6 +185,206 @@ class TestGenerate:
         pipeline = fake_services.fast_video_pipeline
         assert len(pipeline.generate_calls) == 1
 
+    def test_generate_local_reserved_writes_to_caller_output_path(
+        self, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        reserved_path = tmp_path / "assets" / "queued.mp4"
+        reserved_path.parent.mkdir(parents=True)
+
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            result = test_state.video_generation.generate_local_reserved(
+                GenerateVideoRequest.model_validate(_T2V_JSON),
+                generation_id="reserved-1",
+                output_path=reserved_path,
+                local_model_id="ltx-2.5-22b-distilled",
+            )
+
+        assert isinstance(result, GenerateVideoCompleteResponse)
+        assert result.status == "complete"
+        assert result.video_path == str(reserved_path)
+        assert reserved_path.exists()
+        assert not Path(result.video_path).is_relative_to(test_state.config.outputs_dir)
+        assert fake_services.fast_video_pipeline.generate_calls[0]["output_path"] == str(reserved_path)
+
+    def test_recipe_wrap_is_last_mutation_and_survives_api_encoding(
+        self, test_state, create_fake_model_files, tmp_path, monkeypatch
+    ):
+        # Verifies the recipe scaffold wrap is the *last* text mutation and reaches
+        # encoding intact on the API text-encoding path: resolve_for_generation
+        # returns the raw prompt with enhance_via_api=True, and the wrap must both
+        # prepend the scaffold and force enhance_via_api=False so /prompt-embedding
+        # can't paraphrase the style lock away. Captures the args that reach
+        # generate_video (the encoding boundary) and short-circuits there.
+        from services.features.lora_recipes import (
+            get_lora_recipe,
+            make_recipe_prompt_wrap,
+        )
+
+        create_fake_model_files()
+        monkeypatch.setattr(
+            test_state.text,
+            "should_use_local_encoding",
+            lambda model_id=None: False,
+        )
+
+        captured: dict[str, object] = {}
+
+        class _StopAfterCapture(Exception):
+            pass
+
+        def _capture_generate_video(**kwargs: object) -> str:
+            captured["prompt"] = kwargs["prompt"]
+            captured["enhance_via_api"] = kwargs["enhance_via_api"]
+            raise _StopAfterCapture
+
+        monkeypatch.setattr(
+            test_state.video_generation, "generate_video", _capture_generate_video
+        )
+
+        recipe = get_lora_recipe("cozy-felt")
+        assert recipe is not None
+        req = GenerateVideoRequest.model_validate(_T2V_JSON)
+        out = tmp_path / "assets" / "recipe.mp4"
+        out.parent.mkdir(parents=True)
+        shutdown = threading.Event()
+
+        # Baseline: without a recipe wrap, the API path keeps enhance_via_api=True.
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            with pytest.raises(HTTPError):
+                test_state.video_generation.generate_local_reserved(
+                    req, generation_id="no-wrap", output_path=out,
+                    local_model_id="ltx-2.5-22b-distilled",
+                )
+        assert captured["enhance_via_api"] is True
+
+        captured.clear()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            with pytest.raises(HTTPError):
+                test_state.video_generation.generate_local_reserved(
+                    req,
+                    generation_id="with-wrap",
+                    output_path=out,
+                    prompt_wrap=make_recipe_prompt_wrap(recipe),
+                    local_model_id="ltx-2.5-22b-distilled",
+                )
+        prompt = captured["prompt"]
+        assert isinstance(prompt, str)
+        assert prompt.startswith("F3ltCut0u7 handcrafted felt")
+        assert captured["enhance_via_api"] is False
+
+    def test_generate_local_reserved_override_loads_non_active_weights(
+        self, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files()
+        create_fake_model_files(model_id="ltx-2.3-22b-distilled-1.1")
+        _enable_local_text_encoding(test_state)
+        test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-distilled"
+        reserved_path = tmp_path / "assets" / "queued.mp4"
+        reserved_path.parent.mkdir(parents=True)
+
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            result = test_state.video_generation.generate_local_reserved(
+                GenerateVideoRequest.model_validate(_T2V_JSON),
+                generation_id="reserved-2.3",
+                output_path=reserved_path,
+                local_model_id="ltx-2.3-22b-distilled-1.1",
+            )
+
+        assert isinstance(result, GenerateVideoCompleteResponse)
+        assert result.status == "complete"
+        slot = test_state.state.gpu_slot
+        assert slot is not None
+        assert slot.active_pipeline.ltx_model_id == "ltx-2.3-22b-distilled-1.1"
+        assert test_state.state.app_settings.active_ltx_model_id == "ltx-2.5-22b-distilled"
+
+    def test_generate_local_reserved_2_5_auto_duration_ignores_active_2_3_head(
+        self, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files()
+        create_fake_model_files(model_id="ltx-2.3-22b-distilled-1.1")
+        _enable_local_text_encoding(test_state)
+        test_state.state.app_settings.active_ltx_model_id = "ltx-2.3-22b-distilled-1.1"
+        reserved_path = tmp_path / "assets" / "queued-auto-2.5.mp4"
+        reserved_path.parent.mkdir(parents=True)
+
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            result = test_state.video_generation.generate_local_reserved(
+                GenerateVideoRequest.model_validate({**_T2V_JSON, "duration": None}),
+                generation_id="reserved-2.5-auto",
+                output_path=reserved_path,
+                local_model_id="ltx-2.5-22b-distilled",
+            )
+
+        assert isinstance(result, GenerateVideoCompleteResponse)
+        call = fake_services.fast_video_pipeline.generate_calls[0]
+        assert call["num_frames"] == AutoDurationSpec(min_seconds=2, max_seconds=20)
+        assert test_state.state.app_settings.active_ltx_model_id == "ltx-2.3-22b-distilled-1.1"
+
+    def test_generate_local_reserved_2_5_api_embeddings_ignore_active_2_3(
+        self, test_state, fake_services, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files()
+        create_fake_model_files(model_id="ltx-2.3-22b-distilled-1.1")
+        spec = get_ltx_model_spec("ltx-2.5-22b-distilled")
+        delete_cp_path(test_state.config.default_models_dir, spec.text_encoder_cp)
+        test_state.state.app_settings.active_ltx_model_id = "ltx-2.3-22b-distilled-1.1"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        test_state.state.app_settings.use_local_text_encoder = False
+        fake_services.text_encoder.encode_responses.append(_FakeEncodingResult())
+        reserved_path = tmp_path / "assets" / "queued-api-2.5.mp4"
+        reserved_path.parent.mkdir(parents=True)
+
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            result = test_state.video_generation.generate_local_reserved(
+                GenerateVideoRequest.model_validate(_T2V_JSON),
+                generation_id="reserved-2.5-api",
+                output_path=reserved_path,
+                local_model_id="ltx-2.5-22b-distilled",
+            )
+
+        assert isinstance(result, GenerateVideoCompleteResponse)
+        assert fake_services.text_encoder.encode_calls[0]["api_model"] == spec.api_prompt_embedding_model
+        assert "ltx-2.5-22b-distilled" in fake_services.text_encoder.encode_calls[0]["checkpoint_path"]
+        assert test_state.state.app_settings.active_ltx_model_id == "ltx-2.3-22b-distilled-1.1"
+
+    def test_ordinary_generate_output_path_stays_under_outputs_dir(
+        self, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+
+        result = test_state.video_generation.generate(
+            GenerateVideoRequest.model_validate(_T2V_JSON)
+        )
+
+        assert isinstance(result, GenerateVideoCompleteResponse)
+        assert result.status == "complete"
+        video_path = Path(result.video_path)
+        assert video_path.exists()
+        assert video_path.is_relative_to(test_state.config.outputs_dir)
+        assert fake_services.fast_video_pipeline.generate_calls[0]["output_path"] == str(video_path)
+
+    def test_local_fast_generates_six_seconds_at_48_fps(
+        self, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+
+        result = test_state.video_generation.generate(
+            GenerateVideoRequest.model_validate({**_T2V_JSON, "duration": 6, "fps": 48})
+        )
+
+        assert isinstance(result, GenerateVideoCompleteResponse)
+        call = fake_services.fast_video_pipeline.generate_calls[0]
+        assert call["frame_rate"] == 48
+        assert call["num_frames"] == compute_num_frames(6, 48)
+
     def test_t2v_auto_duration_on_2_5_forwards_envelope_range(
         self, client, test_state, fake_services, create_fake_model_files
     ):
@@ -167,8 +404,61 @@ class TestGenerate:
 
         assert r.status_code == 200
         call = fake_services.fast_video_pipeline.generate_calls[0]
-        # Auto duration spans the unlocked local envelope (2..40s at 540p).
-        assert call["num_frames"] == AutoDurationSpec(min_seconds=2, max_seconds=40)
+        assert call["num_frames"] == AutoDurationSpec(min_seconds=2, max_seconds=20)
+
+    def test_t2v_auto_duration_16gb_720p_caps_at_advertised_max(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A lighthouse keeper climbs the stairs",
+                "resolution": "720p",
+                "model": "fast",
+                "duration": None,
+                "fps": 24,
+            },
+        )
+
+        assert r.status_code == 200
+        call = fake_services.fast_video_pipeline.generate_calls[0]
+        assert call["num_frames"] == AutoDurationSpec(min_seconds=2, max_seconds=10)
+
+    def test_t2v_auto_duration_fully_dropped_cell_422s_enriched_instead_of_500(
+        self, client, test_state, create_fake_model_files
+    ):
+        # Auto resolves its range on the filtered specs: a crafted request
+        # for a fully budget-dropped resolution/fps KeyError'd into a 500
+        # (leaking the repr) instead of 422ing with the compared figures.
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=8, total_ram_gib=48)
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A lighthouse keeper climbs the stairs",
+                "resolution": "1080p",
+                "model": "fast",
+                "duration": None,
+                "fps": 50,
+            },
+        )
+
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 77.0 GB of GPU memory but this card has 8.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
 
     def test_t2v_auto_duration_rejected_on_2_3(
         self, client, test_state, create_fake_model_files
@@ -236,9 +526,14 @@ class TestGenerate:
     def test_same_loras_reuse_loaded_pipeline(self, client, test_state, fake_services, create_fake_model_files, create_fake_lora):
         _install_local_2_3(test_state, create_fake_model_files)
         _enable_local_text_encoding(test_state)
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = False
         lora_ref = create_fake_lora("a.safetensors")
-        body = {**_T2V_JSON, "loras": [{"ref": lora_ref, "scale": 1.0}]}
+        # An already-enhanced prompt skips the enhancer, which would otherwise evict the
+        # resident video pipeline to claim its VRAM and defeat the reuse this asserts.
+        body = {
+            **_T2V_JSON,
+            "promptProvenance": "enhanced",
+            "loras": [{"ref": lora_ref, "scale": 1.0}],
+        }
 
         assert client.post("/api/generate", json=body).status_code == 200
         assert client.post("/api/generate", json=body).status_code == 200
@@ -268,7 +563,6 @@ class TestGenerate:
     ):
         create_fake_model_files()
         _enable_local_text_encoding(test_state)
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = False
         test_state.state.app_settings.use_conv_vae = False
 
         assert client.post("/api/generate", json=_T2V_JSON).status_code == 200
@@ -571,8 +865,8 @@ class TestGenerate:
             test_state.state.app_settings.active_ltx_model_id = model_id
             _enable_local_text_encoding(test_state)
 
-            for resolution in ("540p", "720p", "1080p"):
-                for aspect_ratio in ("16:9", "9:16"):
+            for resolution in ("270p", "360p", "540p", "720p", "1080p"):
+                for aspect_ratio in ("21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"):
                     fake_services.fast_video_pipeline.generate_calls.clear()
                     r = client.post(
                         "/api/generate",
@@ -582,6 +876,7 @@ class TestGenerate:
                     call = fake_services.fast_video_pipeline.generate_calls[0]
                     assert call["width"] % 64 == 0, f"{model_id} {resolution} {aspect_ratio}: width {call['width']}"
                     assert call["height"] % 64 == 0, f"{model_id} {resolution} {aspect_ratio}: height {call['height']}"
+                    assert call["skip_stage_2"] is (resolution in ("270p", "360p"))
 
     def test_resolution_mapping_720p(self, client, test_state, fake_services, create_fake_model_files):
         create_fake_model_files()
@@ -595,9 +890,30 @@ class TestGenerate:
         assert call["width"] == 1280
         assert call["height"] == 704
 
+    def test_local_1440p_is_refused_as_unmeasured_until_reckless(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        body = {**_T2V_JSON, "resolution": "1440p", "duration": 5}
+
+        refused = client.post("/api/generate", json=body)
+
+        assert refused.status_code == 422
+        assert refused.json()["code"] == VIDEO_JOB_TOO_LARGE
+        assert fake_services.fast_video_pipeline.generate_calls == []
+
+        test_state.state.app_settings.budget_mode = "reckless"
+        accepted = client.post("/api/generate", json=body)
+
+        assert accepted.status_code == 200
+        call = fake_services.fast_video_pipeline.generate_calls[0]
+        assert (call["width"], call["height"]) == (2560, 1472)
+
     def test_locked_seed(self, client, test_state, fake_services, create_fake_model_files):
         create_fake_model_files()
         _enable_local_text_encoding(test_state)
+        test_state.config.dev_mode = True
         test_state.state.app_settings.seed_locked = True
         test_state.state.app_settings.locked_seed = 123
 
@@ -606,6 +922,24 @@ class TestGenerate:
 
         pipeline = fake_services.fast_video_pipeline
         assert pipeline.generate_calls[0]["seed"] == 123
+
+    def test_unlocked_seed_is_fresh_for_each_dev_request(
+        self, client, test_state, fake_services, create_fake_model_files, monkeypatch
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.dev_mode = True
+        resolved_seeds = iter((101, 202))
+        monkeypatch.setattr("handlers.base.random.randint", lambda _start, _end: next(resolved_seeds))
+
+        first = client.post("/api/generate", json=_T2V_JSON)
+        second = client.post("/api/generate", json=_T2V_JSON)
+
+        assert first.status_code == 200
+        assert second.status_code == 200
+        seeds = [call["seed"] for call in fake_services.fast_video_pipeline.generate_calls]
+        assert len(seeds) == 2
+        assert seeds == [101, 202]
 
     def test_error_sets_generation_error(self, client, test_state, fake_services, create_fake_model_files):
         create_fake_model_files()
@@ -658,7 +992,39 @@ class TestA2VGenerate:
         call = pipeline.generate_calls[0]
         assert call["audio_path"] == str(audio_file)
         assert call["audio_start_time"] == 0.0
+        # Direct /api/generate keeps legacy behavior: only queued A2V
+        # (persisted numFrames + probed audio metadata) passes a finite cap.
         assert call["audio_max_duration"] is None
+
+    def test_a2v_local_inference_emits_heartbeat_done(
+        self, client, test_state, create_fake_model_files, tmp_path, caplog
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+        caplog.set_level(logging.INFO, logger="server_utils.heartbeat")
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A music video",
+                "resolution": "540p",
+                "model": "fast",
+                "duration": 5,
+                "fps": 24,
+                "audioPath": str(audio_file),
+            },
+        )
+
+        assert r.status_code == 200
+        done_records = [
+            record
+            for record in caplog.records
+            if record.name == "server_utils.heartbeat"
+            and "a2v inference done" in record.getMessage()
+        ]
+        assert len(done_records) == 1
 
     def test_a2v_loras_forwarded_to_pipeline(self, client, test_state, fake_services, create_fake_model_files, create_fake_lora, tmp_path):
         _install_local_2_3(test_state, create_fake_model_files)
@@ -801,6 +1167,31 @@ class TestA2VGenerate:
         assert call["image_uri"] is None
         assert call["model"] == "ltx-2-3-pro"
         assert call["resolution"] == "1920x1080"
+
+    def test_forced_api_complete_reports_null_modes(self, client, test_state, fake_services, tmp_path):
+        """API route runs nothing locally: no load mode, no offload mode."""
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A music video",
+                "resolution": "1080p",
+                "model": "pro",
+                "duration": 6,
+                "fps": 50,
+                "audioPath": str(audio_file),
+            },
+        )
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "complete"
+        assert data["load_mode"] is None
+        assert data["offload_mode"] is None
 
     def test_a2v_forced_api_routes_to_ltx_api_for_ltx_2_5_pro(self, client, test_state, fake_services, tmp_path):
         test_state.config.local_generations_mode = "unsupported"
@@ -980,6 +1371,8 @@ class TestA2VGenerate:
         _write_test_wav(audio_file)
 
         for resolution, expected_w, expected_h in [
+            ("270p", 576, 320),
+            ("360p", 704, 384),
             ("540p", 1024, 576),
             ("720p", 1280, 704),
             ("1080p", 1920, 1088),
@@ -1069,7 +1462,12 @@ class TestA2VGenerate:
             },
         )
 
-        assert_http_error(r, status_code=400, code="PRO_API_KEY_REQUIRED")
+        assert_http_error(
+            r,
+            status_code=422,
+            code=LOCAL_GENERATION_UNSUPPORTED,
+            message=LOCAL_GENERATION_UNSUPPORTED_MESSAGE,
+        )
 
     def test_a2v_forced_api_cancelled_response(self, client, test_state, fake_services, tmp_path):
         test_state.config.local_generations_mode = "unsupported"
@@ -1159,6 +1557,124 @@ class TestForcedApiGenerate:
         assert call["fps"] == 50.0
         assert call["generate_audio"] is True
         assert call["camera_motion"] == "dolly_in"
+        assert call["enhance_prompt"] is True
+
+    def test_t2v_sends_enhance_prompt_false_when_the_toggle_is_off(self, client, test_state, fake_services):
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        test_state.state.app_settings.prompt_enhancer_enabled = False
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A mountain lake",
+                "resolution": "1080p",
+                "model": "pro-2.5",
+                "duration": 6,
+                "fps": 24,
+            },
+        )
+
+        assert r.status_code == 200
+        call = fake_services.ltx_api_client.text_to_video_calls[0]
+        assert call["enhance_prompt"] is False
+
+    def test_t2v_sends_enhance_prompt_false_for_enhanced_provenance(self, client, test_state, fake_services):
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "already rewritten",
+                "promptProvenance": "enhanced",
+                "resolution": "1080p",
+                "model": "pro-2.5",
+                "duration": 6,
+                "fps": 24,
+            },
+        )
+
+        assert r.status_code == 200
+        call = fake_services.ltx_api_client.text_to_video_calls[0]
+        assert call["enhance_prompt"] is False
+
+    def test_i2v_sends_enhance_prompt_true_by_default(
+        self, client, test_state, fake_services, make_test_image, tmp_path
+    ):
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        image_path = tmp_path / "input.png"
+        image_path.write_bytes(make_test_image().getvalue())
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "Animate this frame",
+                "resolution": "1080p",
+                "model": "pro-2.5",
+                "duration": 8,
+                "fps": 25,
+                "imagePath": str(image_path),
+            },
+        )
+
+        assert r.status_code == 200
+        call = fake_services.ltx_api_client.image_to_video_calls[0]
+        assert call["enhance_prompt"] is True
+
+    def test_i2v_sends_enhance_prompt_false_when_the_toggle_is_off(
+        self, client, test_state, fake_services, make_test_image, tmp_path
+    ):
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        test_state.state.app_settings.prompt_enhancer_enabled = False
+        image_path = tmp_path / "input.png"
+        image_path.write_bytes(make_test_image().getvalue())
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "Animate this frame",
+                "resolution": "1080p",
+                "model": "pro-2.5",
+                "duration": 8,
+                "fps": 25,
+                "imagePath": str(image_path),
+            },
+        )
+
+        assert r.status_code == 200
+        call = fake_services.ltx_api_client.image_to_video_calls[0]
+        assert call["enhance_prompt"] is False
+
+    def test_a2v_with_start_frame_sends_enhance_prompt_from_the_single_toggle(
+        self, client, test_state, fake_services, make_test_image, tmp_path
+    ):
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        test_state.state.app_settings.prompt_enhancer_enabled = False
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+        image_path = tmp_path / "input.png"
+        image_path.write_bytes(make_test_image().getvalue())
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A music video with a still frame",
+                "resolution": "1080p",
+                "model": "pro",
+                "duration": 6,
+                "fps": 50,
+                "audioPath": str(audio_file),
+                "imagePath": str(image_path),
+            },
+        )
+
+        assert r.status_code == 200
+        call = fake_services.ltx_api_client.audio_to_video_calls[0]
+        assert call["enhance_prompt"] is False
 
     def test_t2v_routes_to_ltx_api_for_ltx_2_5_fast(self, client, test_state, fake_services):
         test_state.config.local_generations_mode = "unsupported"
@@ -1310,6 +1826,7 @@ class TestForcedApiGenerate:
         assert call["model"] == "ltx-2-5-pro"
         assert call["resolution"] == "1920x1080"
         assert call["duration"] == 8.0
+        assert call["enhance_prompt"] is True
         assert call["fps"] == 25.0
         assert call["camera_motion"] == "jib_up"
 
@@ -1493,7 +2010,12 @@ class TestForcedApiGenerate:
             },
         )
 
-        assert_http_error(r, status_code=400, code="PRO_API_KEY_REQUIRED")
+        assert_http_error(
+            r,
+            status_code=422,
+            code=LOCAL_GENERATION_UNSUPPORTED,
+            message=LOCAL_GENERATION_UNSUPPORTED_MESSAGE,
+        )
 
     def test_invalid_forced_resolution_rejected(self, client, test_state):
         test_state.config.local_generations_mode = "unsupported"
@@ -1638,7 +2160,6 @@ class TestForcedApiGenerate:
         fake_services.ltx_api_client.raise_on_text_to_video = LTXAPIClientError(
             402,
             'LTX API generation failed (402): {"type":"error","error":{"type":"insufficient_funds_error","message":"Insufficient funds. Required: 36 cents"}}',
-            stage="generation",
             provider_error_type="insufficient_funds_error",
             provider_message="Insufficient funds. Required: 36 cents",
             request_id="req-123",
@@ -1666,6 +2187,33 @@ class TestForcedApiGenerate:
         progress = test_state.generation.get_generation_progress()
         assert progress.status == "error"
         assert progress.phase == "error"
+
+    def test_forced_api_maps_rejected_key_to_one_code(self, client, test_state, fake_services):
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "api-key"
+        fake_services.ltx_api_client.raise_on_text_to_video = LTXAPIClientError(
+            401,
+            "LTX API generation failed (401): unauthorized",
+        )
+
+        r = client.post(
+            "/api/generate",
+            json={
+                "prompt": "A city skyline",
+                "resolution": "1080p",
+                "model": "pro",
+                "duration": 6,
+                "fps": 25,
+                "audio": False,
+            },
+        )
+
+        assert_http_error(
+            r,
+            status_code=401,
+            code="LTX_INVALID_API_KEY",
+            message="This LTX API key isn’t valid.",
+        )
 
     def test_invalid_camera_motion_rejected_with_422(self, client, test_state):
         test_state.config.local_generations_mode = "unsupported"
@@ -1841,10 +2389,7 @@ class TestForcedApiGenerate:
             },
         )
 
-        # 4:3 is a valid Literal now that local generation offers it, so the
-        # rejection moved from Pydantic (422) to the forced-API guard
-        # (400 INVALID_FORCED_API_ASPECT_RATIO). The cloud path stays 16:9/9:16.
-        assert r.status_code == 400
+        assert r.status_code == 422
 
     def test_extended_durations_for_fast_1080p_24fps(self, client, test_state, fake_services):
         test_state.config.local_generations_mode = "unsupported"
@@ -2116,6 +2661,316 @@ class TestForcedApiGenerate:
         assert call["model"] == "ltx-2-3-pro"
 
 
+class TestVideoJobLoadMode:
+    def test_540p_5s_stays_full(self, client, test_state, fake_services, create_fake_model_files):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        assert test_state.config.local_generations_mode == "full_models_loading"
+
+        r = client.post("/api/generate", json=_T2V_JSON)
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count is None
+        assert test_state.config.local_generations_mode == "full_models_loading"
+
+    def test_720p_20s_streams_without_flipping_process_mode(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        )
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count == 2
+        assert test_state.config.local_generations_mode == "full_models_loading"
+
+    def test_1080p_10s_streams(self, client, test_state, fake_services, create_fake_model_files):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "1080p", "duration": 10},
+        )
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count == 2
+        assert test_state.config.local_generations_mode == "full_models_loading"
+
+    def test_stream_only_process_never_full(self, client, test_state, fake_services, create_fake_model_files):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.local_generations_mode = "streaming_models_loading"
+        test_state.config.vram_gb = 24
+
+        r = client.post("/api/generate", json=_T2V_JSON)
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count == 2
+
+    def test_cache_rebuilds_when_job_switches_to_stream(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+
+        assert client.post("/api/generate", json=_T2V_JSON).status_code == 200
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count is None
+        first_creates = fake_services.fast_video_pipeline.create_count
+
+        assert client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        ).status_code == 200
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count == 2
+        assert fake_services.fast_video_pipeline.create_count == first_creates + 1
+
+    def test_a2v_720p_20s_streams(self, client, test_state, fake_services, create_fake_model_files, tmp_path):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+
+        r = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "resolution": "720p",
+                "duration": 20,
+                "audioPath": str(audio_file),
+            },
+        )
+
+        assert r.status_code == 200
+        assert fake_services.a2v_pipeline.last_streaming_prefetch_count == 2
+        assert test_state.config.local_generations_mode == "full_models_loading"
+
+    def test_job_too_large_returns_422(self, client, test_state, create_fake_model_files):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 8
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 20.0 GB of GPU memory but this card has 8.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+
+    def test_360p_20s_on_8gb_budgets_the_half_canvas(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        # 360p is the 720p canvas with stage 2 skipped. 720p/20s 422s on 8 GB;
+        # budgeting the parent canvas would 422 this job too.
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 8
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "360p", "duration": 20},
+        )
+
+        assert r.status_code == 200
+        call = fake_services.fast_video_pipeline.generate_calls[0]
+        assert call["width"] == 1280
+        assert call["height"] == 704
+        assert call["skip_stage_2"] is True
+        assert fake_services.fast_video_pipeline.last_streaming_prefetch_count == 2
+
+    def test_16gb_540p_20s_21_9_returns_422_while_16_9_runs(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        # 1024×576 estimates 14.17 GiB and fits. 1344×576 estimates 17.63 GiB.
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+
+        wide = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "540p", "duration": 20, "aspectRatio": "21:9"},
+        )
+        assert_http_error(
+            wide,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 17.6 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+        assert fake_services.fast_video_pipeline.generate_calls == []
+
+        landscape = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "540p", "duration": 20, "aspectRatio": "16:9"},
+        )
+        assert landscape.status_code == 200
+
+    def test_16gb_720p_20s_returns_422(self, client, test_state, create_fake_model_files):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 20.0 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+
+    def test_job_too_large_does_not_run_local_enhance(
+        self, client, test_state, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+        calls = {"n": 0}
+        original = test_state.prompt_enhancement.enhance_for_generation
+
+        def spy(*args, **kwargs):
+            calls["n"] += 1
+            return original(*args, **kwargs)
+
+        test_state.prompt_enhancement.enhance_for_generation = spy  # type: ignore[method-assign]
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 20.0 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+        assert calls["n"] == 0
+
+    def test_a2v_job_too_large_does_not_run_local_enhance(
+        self, client, test_state, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+        audio_file = tmp_path / "test_audio.wav"
+        _write_test_wav(audio_file)
+        calls = {"n": 0}
+        original = test_state.prompt_enhancement.enhance_for_generation
+
+        def spy(*args, **kwargs):
+            calls["n"] += 1
+            return original(*args, **kwargs)
+
+        test_state.prompt_enhancement.enhance_for_generation = spy  # type: ignore[method-assign]
+        r = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "resolution": "720p",
+                "duration": 20,
+                "audioPath": str(audio_file),
+            },
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 20.0 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+        assert calls["n"] == 0
+
+    def test_generate_local_reserved_unsupported_is_not_job_too_large(
+        self, test_state, create_fake_model_files, tmp_path
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.local_generations_mode = "unsupported"
+        reserved_path = tmp_path / "assets" / "queued.mp4"
+        reserved_path.parent.mkdir(parents=True)
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            with pytest.raises(HTTPError) as exc:
+                test_state.video_generation.generate_local_reserved(
+                    GenerateVideoRequest.model_validate(_T2V_JSON),
+                    generation_id="reserved-unsupported",
+                    output_path=reserved_path,
+                    local_model_id="ltx-2.5-22b-distilled",
+                )
+        assert exc.value.code == LOCAL_GENERATION_UNSUPPORTED
+        assert exc.value.detail == LOCAL_GENERATION_UNSUPPORTED_MESSAGE
+        assert "api" not in exc.value.detail.lower()
+        assert "resolution" not in exc.value.detail.lower()
+
+    def test_generate_local_reserved_auto_duration_unsupported_is_not_a_crash(
+        self, test_state, create_fake_model_files, tmp_path
+    ):
+        """Auto reads the filtered local specs, which unsupported mode empties."""
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.local_generations_mode = "unsupported"
+        reserved_path = tmp_path / "assets" / "queued-auto.mp4"
+        reserved_path.parent.mkdir(parents=True)
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            with pytest.raises(HTTPError) as exc:
+                test_state.video_generation.generate_local_reserved(
+                    GenerateVideoRequest.model_validate({**_T2V_JSON, "duration": None}),
+                    generation_id="reserved-unsupported-auto",
+                    output_path=reserved_path,
+                    local_model_id="ltx-2.5-22b-distilled",
+                )
+        assert exc.value.status_code == 422
+        assert exc.value.code == LOCAL_GENERATION_UNSUPPORTED
+
+    def test_generate_local_reserved_unsupported_is_not_rescued_by_an_ltx_key(
+        self, test_state, create_fake_model_files, tmp_path
+    ):
+        """This entry point never routes to the API, so a key cannot make it viable."""
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        test_state.config.local_generations_mode = "unsupported"
+        test_state.state.app_settings.ltx_api_key = "ltx-key"
+        reserved_path = tmp_path / "assets" / "queued-keyed.mp4"
+        reserved_path.parent.mkdir(parents=True)
+        shutdown = threading.Event()
+        with test_state.generation.wait_for_generation_slot(shutdown):
+            with pytest.raises(HTTPError) as exc:
+                test_state.video_generation.generate_local_reserved(
+                    GenerateVideoRequest.model_validate(_T2V_JSON),
+                    generation_id="reserved-unsupported-keyed",
+                    output_path=reserved_path,
+                    local_model_id="ltx-2.5-22b-distilled",
+                )
+        assert exc.value.code == LOCAL_GENERATION_UNSUPPORTED
+
+
 class TestGenerateCancel:
     def test_cancel_active(self, client, test_state):
         _fake_running_generation_state(test_state)
@@ -2217,6 +3072,89 @@ class TestGenerateCancel:
         test_state.generation.release_generation_start_reservation()
 
 
+def test_local_job_filter_carries_checkpoint_drive_type(test_state) -> None:
+    """Startup-probed drive class reaches the per-request profile (T7 reads it)."""
+    test_state.config.checkpoint_drive_type = "nvme"
+    assert test_state.video_generation._local_job_filter().profile.drive_type == "nvme"
+
+    test_state.config.checkpoint_drive_type = None
+    assert test_state.video_generation._local_job_filter().profile.drive_type is None
+
+
+def test_response_modes_derive_offload_from_routing(test_state) -> None:
+    """Completion modes mirror the routing the pipeline was constructed with."""
+    test_state.config.device = torch.device("cuda")
+    test_state.config.system = "Windows"
+    test_state.config.total_ram_bytes = 64 * 1024**3
+    handler = test_state.video_generation
+
+    assert handler._load_offload_for_response(None) == (None, None)
+    assert handler._load_offload_for_response("unsupported") == (None, None)
+
+    test_state.config.checkpoint_drive_type = "nvme"
+    assert handler._load_offload_for_response("streaming_models_loading") == (
+        "streaming_models_loading",
+        "DISK",
+    )
+    assert handler._load_offload_for_response("full_models_loading") == (
+        "full_models_loading",
+        "NONE",
+    )
+
+    test_state.config.checkpoint_drive_type = "ssd"
+    assert handler._load_offload_for_response("streaming_models_loading") == (
+        "streaming_models_loading",
+        "CPU",
+    )
+
+
+def _estimate_config(test_state, gpu_device_name: str | None) -> None:
+    test_state.config.device = torch.device("cuda")
+    test_state.config.system = "Windows"
+    test_state.config.total_ram_bytes = 64 * 1024**3
+    test_state.config.checkpoint_drive_type = "nvme"
+    test_state.config.gpu_device_name = gpu_device_name
+
+
+def test_estimate_wall_time_uses_routed_offload_on_measured_class(test_state) -> None:
+    """540p/5s streamed on a 5090 NVMe box: DISK-routed, measured ratio."""
+    _estimate_config(test_state, "NVIDIA GeForce RTX 5090")
+    est = test_state.video_generation._estimate_wall_time(
+        1024, 576, compute_num_frames(5, 24), "streaming_models_loading", "t2v"
+    )
+    assert est == WallTimeEstimate(seconds=round(158 * 0.87), basis="measured", t2v_reuse=False)
+
+
+def test_estimate_wall_time_flags_i2v_reuse(test_state) -> None:
+    _estimate_config(test_state, "NVIDIA GeForce RTX 5090")
+    est = test_state.video_generation._estimate_wall_time(
+        1024, 576, compute_num_frames(5, 24), "streaming_models_loading", "i2v"
+    )
+    assert est is not None
+    assert est.seconds == round(158 * 0.87)
+    assert est.t2v_reuse is True
+
+
+def test_estimate_wall_time_none_off_measured_class(test_state) -> None:
+    _estimate_config(test_state, "NVIDIA GeForce RTX 4090")
+    assert (
+        test_state.video_generation._estimate_wall_time(
+            1024, 576, compute_num_frames(5, 24), "streaming_models_loading", "t2v"
+        )
+        is None
+    )
+
+
+def test_estimate_wall_time_none_for_unlisted_cell(test_state) -> None:
+    _estimate_config(test_state, "NVIDIA GeForce RTX 5090")
+    assert (
+        test_state.video_generation._estimate_wall_time(
+            1280, 704, compute_num_frames(10, 24), "streaming_models_loading", "t2v"
+        )
+        is None
+    )
+
+
 class TestGenerateModelSpecs:
     def test_models_specs_endpoint_returns_ordered_backend_specs(self, client):
         r = client.get("/api/generate/models-specs")
@@ -2225,21 +3163,50 @@ class TestGenerateModelSpecs:
         data = r.json()
         assert [item["pipeline"] for item in data["local_models"]] == ["fast"]
         assert data["local_models"][0]["spec"]["display_name"] == "LTX 2.5 Fast"
-        # Local envelope is unlocked: every resolution exposes every fps.
-        local_res_durations = data["local_models"][0]["spec"]["supported_resolutions_durations"]
-        assert sorted(local_res_durations.keys()) == ["1080p", "1440p", "2160p", "540p", "720p"]
-        assert list(local_res_durations["540p"]["fps_to_durations"].keys()) == [
-            "24", "25", "30", "48", "50", "60",
-        ]
-        assert local_res_durations["1080p"]["fps_to_durations"]["24"] == [
-            2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20, 25, 30, 40,
-        ]
+        assert data["downloaded_local_models"] == []
+        local_t2v = data["local_models"][0]["spec"]["supported_resolutions_durations"]
+        # 1440p and 2160p have no measured run on this machine, so Standard mode withholds them.
+        assert list(local_t2v.keys()) == ["270p", "360p", "540p", "720p", "1080p"]
+        local_a2v = data["local_models"][0]["spec"]["a2v_supported_resolutions_durations"]
+        assert list(local_a2v.keys()) == ["270p", "360p", "540p", "720p", "1080p"]
+        for table in (local_t2v, local_a2v):
+            for cell in table.values():
+                assert list(cell["fps_to_durations"].keys()) == ["24", "25", "48", "50"]
+        for fps in ("24", "25", "48", "50"):
+            assert local_t2v["270p"]["fps_to_durations"][fps] == [2, 3, 4, 5, 6, 8, 10, 20]
+            assert local_t2v["540p"]["fps_to_durations"][fps] == [2, 3, 4, 5, 6, 8, 10, 20]
+            assert local_a2v["540p"]["fps_to_durations"][fps] == [5, 6, 8, 10, 20]
+        assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
+        assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_a2v["1080p"]["fps_to_durations"]["24"] == [5, 6, 8, 10]
+        assert local_t2v["540p"]["aspect_ratios"] == ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
+        assert local_a2v["540p"]["aspect_ratios"] == ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
         assert [item["pipeline"] for item in data["api_models"]] == ["fast", "pro", "fast-2.5", "pro-2.5"]
+        api_models_by_pipeline = {item["pipeline"]: item for item in data["api_models"]}
+        assert api_models_by_pipeline["fast"]["spec"]["supported_resolutions_durations"]["1080p"]["aspect_ratios"] == [
+            "16:9",
+            "9:16",
+        ]
+        assert api_models_by_pipeline["fast-2.5"]["spec"]["supported_resolutions_durations"]["1080p"]["aspect_ratios"] == [
+            "16:9",
+            "3:2",
+            "1:1",
+            "9:16",
+        ]
+        assert api_models_by_pipeline["pro-2.5"]["spec"]["supported_resolutions_durations"]["1080p"]["aspect_ratios"] == [
+            "16:9",
+            "3:2",
+            "1:1",
+            "9:16",
+        ]
+        assert api_models_by_pipeline["fast-2.5"]["spec"]["a2v_supported_resolutions_durations"]["1080p"]["aspect_ratios"] == [
+            "16:9",
+            "9:16",
+        ]
         assert data["api_models"][0]["spec"]["supported_resolutions_durations"]["1080p"]["fps_to_durations"]["24"] == [
             2, 3, 4, 5, 6, 8, 10, 12, 14, 16, 18, 20,
         ]
 
-        api_models_by_pipeline = {item["pipeline"]: item for item in data["api_models"]}
         # A2V: none on fast; 720p–4K on pro/fast-2.5; 720p+1080p on pro-2.5 (no 48 fps).
         assert api_models_by_pipeline["fast"]["spec"]["a2v_supported_resolutions_durations"] is None
         assert list(api_models_by_pipeline["pro"]["spec"]["a2v_supported_resolutions_durations"].keys()) == [
@@ -2270,8 +3237,8 @@ class TestGenerateModelSpecs:
         assert local_caps["a2v"] is True
         assert local_caps["ic_lora"] is True
         assert local_caps["user_loras"] is True
-        assert local_caps["retake"] is False
-        assert local_caps["extend"] is False
+        assert local_caps["retake"] is True
+        assert local_caps["extend"] is True
         assert local_caps["multi_keyframe"] is True
         # No DurationHead on disk in this fixture — Auto stays off until that file is present.
         assert local_caps["auto_duration"] is False
@@ -2286,6 +3253,433 @@ class TestGenerateModelSpecs:
         assert api_models_by_pipeline["pro-2.5"]["spec"]["capabilities"]["retake"] is False
         assert api_models_by_pipeline["pro-2.5"]["spec"]["capabilities"]["multi_keyframe"] is False
         assert api_models_by_pipeline["pro-2.5"]["spec"]["capabilities"]["auto_duration"] is True
+
+    def test_local_fast_16gb_hides_cells_generate_would_reject(self, client, test_state):
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+        local_t2v = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"][
+            "supported_resolutions_durations"
+        ]
+        assert local_t2v["540p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
+        assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6]
+        api_1080 = client.get("/api/generate/models-specs").json()["api_models"][0]["spec"][
+            "supported_resolutions_durations"
+        ]["1080p"]["fps_to_durations"]["24"]
+        assert 20 in api_1080
+
+    def test_local_fast_24gb_keeps_1080p_10s(self, client, test_state):
+        test_state.config.vram_gb = 24
+        test_state.config.local_generations_mode = "streaming_models_loading"
+        local_t2v = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"][
+            "supported_resolutions_durations"
+        ]
+        assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
+
+    def test_windows_16gb_48_specs_use_limited_fast_envelope(
+        self, client, test_state, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+
+        assert _below_1440p(local_spec["supported_resolutions_durations"]) == {
+            "270p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
+            "360p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
+            "540p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10], "50": [2, 3, 4, 5, 6, 8, 10]}),
+            "720p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10], "25": [2, 3, 4, 5, 6, 8, 10], "48": [2, 3, 4, 5, 6], "50": [2, 3, 4, 5, 6]}),
+            "1080p": _local_cell({"24": [2, 3, 4, 5, 6], "25": [2, 3, 4, 5, 6], "48": [2, 3], "50": [2, 3]}),
+        }
+        assert _below_1440p(local_spec["a2v_supported_resolutions_durations"]) == {
+            "270p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10, 20], "50": [5, 6, 8, 10, 20]}),
+            "360p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10, 20], "50": [5, 6, 8, 10, 20]}),
+            "540p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10], "50": [5, 6, 8, 10]}),
+            "720p": _local_cell({"24": [5, 6, 8, 10], "25": [5, 6, 8, 10], "48": [5, 6], "50": [5, 6]}),
+            "1080p": _local_cell({"24": [5, 6], "25": [5, 6]}),
+        }
+
+    def test_windows_16gb_48_specs_dropped_cells_name_stream_over(
+        self, client, test_state, create_fake_model_files
+    ):
+        """Withheld cells ride with their refusal so pickers can show
+        disabled-with-tooltip instead of hiding."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+
+        assert local_spec["supported_resolutions_durations"]["720p"]["fps_to_durations"]["24"] == [
+            2, 3, 4, 5, 6, 8, 10,
+        ]
+        dropped = local_spec["dropped_cells"]
+        cell = next(c for c in dropped if c["resolution"] == "1080p" and c["duration"] == 10 and c["fps"] == 24 and c["audio"] is False)
+        assert cell["reason"] == "stream_over"
+        assert cell["message"] == (
+            "This job needs 22.7 GB of GPU memory but this card has 16.0 GB. "
+            "Lower the resolution, duration, frame rate, or aspect width."
+        )
+        assert cell["over_gib"] == pytest.approx(22.7 - 16.0, abs=0.05)
+        assert cell["over_ram_gb"] is None
+        assert cell["shortfall_kind"] == "total"
+        
+        a2v_cell = next(c for c in dropped if c["resolution"] == "1080p" and c["duration"] == 10 and c["fps"] == 24 and c["audio"] is True)
+        assert a2v_cell["reason"] == "stream_over"
+        assert a2v_cell["message"] == (
+            "This job needs 22.7 GB of GPU memory but this card has 16.0 GB. "
+            "Lower the resolution, duration, frame rate, or aspect width."
+        )
+        assert a2v_cell["over_gib"] == pytest.approx(22.7 - 16.0, abs=0.05)
+        assert a2v_cell["over_ram_gb"] is None
+        assert a2v_cell["shortfall_kind"] == "total"
+
+    def test_windows_16gb_specs_aspect_rows_name_21_9_where_anchor_kept(
+        self, client, test_state, create_fake_model_files
+    ):
+        # 1080p/5s at 24 fps runs at 16:9 (14.1 GB) but not at 21:9 (17.2 GB).
+        # Without the aspect row the picker offers the shape and Generate 422s.
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+        aspect_dropped = local_spec["dropped_aspect_cells"]
+        for audio in (False, True):
+            assert {
+                "resolution": "1080p",
+                "fps": 24,
+                "duration": 5,
+                "aspectRatio": "21:9",
+                "reason": "stream_over",
+                "message": (
+                    "This job needs 17.2 GB of GPU memory but this card has 16.0 GB. "
+                    "Lower the resolution, duration, frame rate, or aspect width."
+                ),
+                "audio": audio,
+                "over_gib": pytest.approx(17.2 - 16.0, abs=0.05),
+                "over_ram_gb": None,
+                "shortfall_kind": "total",
+                "readout": {
+                    "kind": "gpu",
+                    "need_gb": pytest.approx(17.2, abs=0.05),
+                    "have_gb": 16.0,
+                },
+            } in aspect_dropped
+
+    def test_windows_16gb_specs_aspect_rows_never_cover_anchor_or_dropped_cells(
+        self, client, test_state, create_fake_model_files
+    ):
+        # Only a wider shape can exceed a kept anchor: 16:9 rows would disable
+        # the shape that runs, and rows on anchor-dropped cells double-report.
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+        aspect_dropped = local_spec["dropped_aspect_cells"]
+        assert aspect_dropped != []
+        assert {row["aspectRatio"] for row in aspect_dropped} == {"21:9"}
+        anchor_keys = {
+            (row["resolution"], row["fps"], row["duration"], row["audio"])
+            for row in local_spec["dropped_cells"]
+        }
+        aspect_keys = {
+            (row["resolution"], row["fps"], row["duration"], row["audio"])
+            for row in aspect_dropped
+        }
+        assert aspect_keys.isdisjoint(anchor_keys)
+
+    def test_windows_31gb_32_specs_dropped_cells_name_ram_shortfall_per_cell(
+        self, client, test_state, create_fake_model_files
+    ):
+        """Full-load cells skip the RAM gate (kept); streamed cells name it."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=31, total_ram_gib=32)
+        test_state.config.local_generations_mode = "full_models_loading"
+
+        data = client.get("/api/generate/models-specs").json()
+        assert data["local_unavailable_reason"] is None
+        local_spec = data["local_models"][0]["spec"]
+
+        assert 5 in local_spec["supported_resolutions_durations"]["540p"]["fps_to_durations"]["24"]
+        dropped = local_spec["dropped_cells"]
+        assert {
+            "resolution": "720p",
+            "fps": 24,
+            "duration": 20,
+            "reason": "ram_shortfall",
+            "message": (
+                "This job needs 40 GB of system RAM but this machine has 32 GB. "
+                "Close heavy programs; on desktops, more RAM is the real fix."
+            ),
+            "audio": False,
+            "over_gib": None,
+            "over_ram_gb": 8,
+            "shortfall_kind": None,
+            "readout": {"kind": "ram", "need_gb": 40.0, "have_gb": 32.0},
+            "windows": None,
+            "window_frames": None,
+        } in dropped
+
+    def test_specs_unsupported_mode_drops_every_static_cell(
+        self, client, test_state, create_fake_model_files
+    ):
+        create_fake_model_files()
+        test_state.config.local_generations_mode = "unsupported"
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+
+        assert local_spec["supported_resolutions_durations"] == {}
+        assert local_spec["a2v_supported_resolutions_durations"] == {}
+        dropped = local_spec["dropped_cells"]
+        # Static ceiling: 220 plain + 136 A2V cells (55/34 per fps x 24/25/48/50). Update with ceiling changes.
+        assert len(dropped) == 356
+        assert {cell["reason"] for cell in dropped} == {"unsupported"}
+        assert sum(1 for cell in dropped if cell["audio"]) == 136
+        assert sum(1 for cell in dropped if not cell["audio"]) == 220
+
+    def test_specs_api_models_carry_no_dropped_cells(self, client):
+        data = client.get("/api/generate/models-specs").json()
+
+        assert len(data["api_models"]) == 4
+        for item in data["api_models"]:
+            assert item["spec"]["dropped_cells"] is None
+
+    def test_windows_16gb_32_specs_payload_is_empty_with_ram_reason(
+        self, client, test_state, create_fake_model_files
+    ):
+        """Zero-option state names its binding constraint (review §3.2).
+
+        16 GB VRAM passes the VRAM model but 32 GB RAM fails the streamed-RAM
+        gate, so every streamed cell is hidden. The payload stays 200 with
+        explicit empty maps, and names RAM so the picker can render an empty
+        state instead of loading forever.
+        """
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=32)
+
+        r = client.get("/api/generate/models-specs")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] == "ram_shortfall"
+        assert data["local_unavailable_required_ram_gb"] == 40
+        assert data["local_unavailable_detected_ram_gb"] == 32
+        local_spec = data["local_models"][0]["spec"]
+        assert local_spec["supported_resolutions_durations"] == {}
+        assert local_spec["a2v_supported_resolutions_durations"] == {}
+
+    def test_windows_16gb_32_nvme_specs_offer_streamed_cells(
+        self, client, test_state, create_fake_model_files
+    ):
+        """DISK path: 32 GB clears the mapped floor where the CPU pin would refuse."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=32)
+        test_state.config.checkpoint_drive_type = "nvme"
+
+        r = client.get("/api/generate/models-specs")
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] is None
+        assert data["local_unavailable_required_ram_gb"] is None
+        assert data["local_unavailable_detected_ram_gb"] is None
+        local_t2v = data["local_models"][0]["spec"]["supported_resolutions_durations"]
+        assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6]
+
+    def test_windows_16gb_24_nvme_specs_shortfall_reports_32_floor(
+        self, client, test_state, create_fake_model_files
+    ):
+        """DISK path still short: the reported floor is the mapped one (32, not 40)."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=24)
+        test_state.config.checkpoint_drive_type = "nvme"
+
+        r = client.get("/api/generate/models-specs")
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] == "ram_shortfall"
+        assert data["local_unavailable_required_ram_gb"] == 32
+        assert data["local_unavailable_detected_ram_gb"] == 24
+        assert data["local_models"][0]["spec"]["supported_resolutions_durations"] == {}
+
+    def test_windows_unknown_ram_specs_payload_has_no_reason(
+        self, client, test_state, create_fake_model_files
+    ):
+        """Unknown RAM fails closed without claiming shortfall (cf. budget rule)."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16)
+        test_state.config.total_ram_bytes = None
+
+        r = client.get("/api/generate/models-specs")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] is None
+        assert data["local_unavailable_required_ram_gb"] is None
+        assert data["local_unavailable_detected_ram_gb"] is None
+        local_spec = data["local_models"][0]["spec"]
+        assert local_spec["supported_resolutions_durations"] == {}
+
+    def test_windows_16gb_40_specs_payload_has_cells_and_no_reason(
+        self, client, test_state, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=40)
+
+        r = client.get("/api/generate/models-specs")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] is None
+        assert data["local_unavailable_required_ram_gb"] is None
+        assert data["local_unavailable_detected_ram_gb"] is None
+        local_t2v = data["local_models"][0]["spec"]["supported_resolutions_durations"]
+        assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6]
+
+    def test_windows_specs_show_total_cells_despite_depressed_free(
+        self, client, test_state, fake_services, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=40)
+
+        fake_services.gpu_info.free_vram_bytes = int(14.0 * _GIB)
+        busy = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"][
+            "supported_resolutions_durations"
+        ]
+        assert busy["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert busy["540p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
+
+        fake_services.gpu_info.free_vram_bytes = int(15.0 * _GIB)
+        idle = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"][
+            "supported_resolutions_durations"
+        ]
+        assert idle["540p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
+        assert busy == idle
+
+    def test_specs_reason_absent_when_process_unsupported(self, client, test_state):
+        test_state.config.local_generations_mode = "unsupported"
+
+        r = client.get("/api/generate/models-specs")
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] is None
+        assert data["local_unavailable_required_ram_gb"] is None
+        assert data["local_unavailable_detected_ram_gb"] is None
+
+    def test_windows_specs_reason_absent_when_grid_empty_from_total_vram(
+        self, client, test_state, create_fake_model_files
+    ):
+        """All-stream_over grid names no RAM numbers: VRAM, not RAM, binds."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=9.5, total_ram_gib=48)
+
+        r = client.get("/api/generate/models-specs")
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_models"][0]["spec"]["supported_resolutions_durations"] == {}
+        assert data["local_unavailable_reason"] is None
+        assert data["local_unavailable_required_ram_gb"] is None
+        assert data["local_unavailable_detected_ram_gb"] is None
+
+    def test_windows_12gb_48_specs_use_limited_fast_envelope(
+        self, client, test_state, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=12)
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+
+        assert _below_1440p(local_spec["supported_resolutions_durations"]) == {
+            "270p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
+            "360p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10], "50": [2, 3, 4, 5, 6, 8, 10]}),
+            "540p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10], "25": [2, 3, 4, 5, 6, 8, 10], "48": [2, 3, 4, 5, 6], "50": [2, 3, 4, 5, 6]}),
+            "720p": _local_cell({"24": [2, 3, 4, 5, 6, 8], "25": [2, 3, 4, 5, 6, 8], "48": [2, 3, 4], "50": [2, 3, 4]}),
+            "1080p": _local_cell({"24": [2, 3], "25": [2, 3]}),
+        }
+        assert _below_1440p(local_spec["a2v_supported_resolutions_durations"]) == {
+            "270p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10, 20], "50": [5, 6, 8, 10, 20]}),
+            "360p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10], "50": [5, 6, 8, 10]}),
+            "540p": _local_cell({"24": [5, 6, 8, 10], "25": [5, 6, 8, 10], "48": [5, 6], "50": [5, 6]}),
+            "720p": _local_cell({"24": [5, 6, 8], "25": [5, 6, 8]}),
+        }
+
+    def test_windows_unknown_vram_bytes_specs_fall_back_to_integer(
+        self, client, test_state, create_fake_model_files
+    ):
+        """Bytes-probe glitch must not empty the grid on a streaming-mode box."""
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=16)
+        test_state.config.vram_bytes = None
+
+        r = client.get("/api/generate/models-specs")
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["local_unavailable_reason"] is None
+        local_t2v = data["local_models"][0]["spec"]["supported_resolutions_durations"]
+        assert local_t2v["540p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
+        assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6]
+
+    def test_windows_24gb_48_specs_use_complete_fast_envelope(
+        self, client, test_state, create_fake_model_files
+    ):
+        create_fake_model_files()
+        _configure_windows_fast(test_state, vram_gib=24)
+
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+
+        assert _below_1440p(local_spec["supported_resolutions_durations"]) == {
+            "270p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
+            "360p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
+            "540p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10], "50": [2, 3, 4, 5, 6, 8, 10]}),
+            "720p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10], "50": [2, 3, 4, 5, 6, 8, 10]}),
+            "1080p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10], "25": [2, 3, 4, 5, 6, 8, 10], "48": [2, 3, 4, 5], "50": [2, 3, 4, 5]}),
+        }
+        assert _below_1440p(local_spec["a2v_supported_resolutions_durations"]) == {
+            "270p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10, 20], "50": [5, 6, 8, 10, 20]}),
+            "360p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10, 20], "50": [5, 6, 8, 10, 20]}),
+            "540p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10], "50": [5, 6, 8, 10]}),
+            "720p": _local_cell({"24": [5, 6, 8, 10, 20], "25": [5, 6, 8, 10, 20], "48": [5, 6, 8, 10], "50": [5, 6, 8, 10]}),
+            "1080p": _local_cell({"24": [5, 6, 8, 10], "25": [5, 6, 8, 10], "48": [5], "50": [5]}),
+        }
+
+    def test_local_fast_unsupported_is_empty(self, client, test_state):
+        test_state.config.local_generations_mode = "unsupported"
+        spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+        assert spec["supported_resolutions_durations"] == {}
+        assert spec["a2v_supported_resolutions_durations"] == {}
+
+    def test_local_fast_1080p_20s_refused_with_copy_when_over_budget(self, client):
+        local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
+        local_t2v = local_spec["supported_resolutions_durations"]
+        assert 20 not in local_t2v["1080p"]["fps_to_durations"]["24"]
+        # Over budget is refused with its measured copy, never silently absent.
+        for audio in (False, True):
+            assert {
+                "resolution": "1080p",
+                "fps": 24,
+                "duration": 20,
+                "reason": "stream_over",
+                "message": (
+                    "This job needs 42.3 GB of GPU memory but this card has 31.0 GB. "
+                    "Lower the resolution, duration, frame rate, or aspect width."
+                ),
+                "audio": audio,
+                "over_gib": None,
+                "over_ram_gb": None,
+                "shortfall_kind": "total",
+                "readout": {
+                    "kind": "gpu",
+                    "need_gb": pytest.approx(42.3, abs=0.05),
+                    "have_gb": 31.0,
+                },
+                # This profile is not a measured Windows card, so no window is offered instead.
+                "windows": None,
+                "window_frames": None,
+            } in local_spec["dropped_cells"]
 
     def test_local_auto_duration_requires_duration_head_on_disk(self, client, create_fake_model_files):
         create_fake_model_files()
@@ -2305,6 +3699,306 @@ class TestGenerateModelSpecs:
         api_by_pipeline = {item["pipeline"]: item for item in data["api_models"]}
         assert api_by_pipeline["fast-2.5"]["spec"]["capabilities"]["auto_duration"] is True
         assert api_by_pipeline["pro-2.5"]["spec"]["capabilities"]["auto_duration"] is True
+
+
+class TestWindowsFastDirectGeneration:
+    def test_16gb_48_runs_limited_t2v_i2v_and_a2v_cells(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+        make_test_image,
+        tmp_path,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        image_path = tmp_path / "start.png"
+        image_path.write_bytes(make_test_image().getvalue())
+        audio_path = tmp_path / "audio.wav"
+        _write_test_wav(audio_path)
+
+        t2v = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 10},
+        )
+        i2v = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "resolution": "720p",
+                "duration": 10,
+                "imagePath": str(image_path),
+            },
+        )
+        a2v = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "resolution": "720p",
+                "duration": 10,
+                "audioPath": str(audio_path),
+            },
+        )
+
+        assert [response.status_code for response in (t2v, i2v, a2v)] == [200, 200, 200]
+        assert len(fake_services.fast_video_pipeline.generate_calls) == 2
+        assert len(fake_services.a2v_pipeline.generate_calls) == 1
+
+    def test_16gb_cell_over_free_vram_is_too_large(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=24, total_ram_gib=40)
+
+        fake_services.gpu_info.free_vram_bytes = int(19.0 * _GIB)
+        busy = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        )
+        assert_http_error(
+            busy,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 20.0 GB of GPU memory but only 19.0 GB is free "
+                "right now (of 24.0 GB total). Close other GPU apps and retry."
+            ),
+        )
+
+        fake_services.gpu_info.free_vram_bytes = int(21.0 * _GIB)
+        idle = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "720p", "duration": 20},
+        )
+        assert idle.status_code == 200
+        assert len(fake_services.fast_video_pipeline.generate_calls) == 1
+
+    def test_12gb_48_runs_540p5_t2v(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=12)
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "540p", "duration": 5},
+        )
+
+        assert r.status_code == 200
+        assert len(fake_services.fast_video_pipeline.generate_calls) == 1
+
+    def test_generate_derives_pipeline_offload_from_checkpoint_drive(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+    ):
+        """NVMe on Windows CUDA must stream weights from disk, not pin them in RAM."""
+        from ltx_pipelines.utils.types import OffloadMode
+
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=48)
+        test_state.config.device = torch.device("cuda")
+        test_state.config.checkpoint_drive_type = "nvme"
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "540p", "duration": 5},
+        )
+
+        assert r.status_code == 200
+        assert fake_services.fast_video_pipeline.last_offload_mode == OffloadMode.DISK
+
+    def test_streaming_complete_reports_streaming_and_cpu(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=48)
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "540p", "duration": 5},
+        )
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "complete"
+        assert data["load_mode"] == "streaming_models_loading"
+        assert data["offload_mode"] == "CPU"
+
+    def test_full_complete_reports_full_and_none(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=32, total_ram_gib=64)
+        test_state.config.local_generations_mode = "full_models_loading"
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "540p", "duration": 5},
+        )
+
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "complete"
+        assert data["load_mode"] == "full_models_loading"
+        assert data["offload_mode"] == "NONE"
+
+    def test_16gb_48_oversize_1080p10_is_too_large(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        r = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "1080p", "duration": 10},
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 22.7 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+        assert fake_services.fast_video_pipeline.create_count == 0
+
+    def test_24gb_48_runs_complete_t2v_i2v_and_a2v_cells(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+        make_test_image,
+        tmp_path,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=24)
+
+        image_path = tmp_path / "start.png"
+        image_path.write_bytes(make_test_image().getvalue())
+        audio_path = tmp_path / "audio.wav"
+        _write_test_wav(audio_path)
+
+        t2v = client.post(
+            "/api/generate",
+            json={**_T2V_JSON, "resolution": "1080p", "duration": 10},
+        )
+        i2v = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "resolution": "1080p",
+                "duration": 10,
+                "imagePath": str(image_path),
+            },
+        )
+        a2v = client.post(
+            "/api/generate",
+            json={
+                **_T2V_JSON,
+                "resolution": "720p",
+                "duration": 20,
+                "audioPath": str(audio_path),
+            },
+        )
+
+        assert [response.status_code for response in (t2v, i2v, a2v)] == [200, 200, 200]
+        assert len(fake_services.fast_video_pipeline.generate_calls) == 2
+        assert len(fake_services.a2v_pipeline.generate_calls) == 1
+
+    def test_streaming_ram_shortfall_rejects_all_modalities_before_side_effects(
+        self,
+        client,
+        test_state,
+        fake_services,
+        create_fake_model_files,
+        make_test_image,
+        tmp_path,
+    ):
+        create_fake_model_files()
+        _enable_local_text_encoding(test_state)
+        _configure_windows_fast(test_state, vram_gib=16, total_ram_gib=32)
+
+        image_path = tmp_path / "start.png"
+        image_path.write_bytes(make_test_image().getvalue())
+        audio_path = tmp_path / "audio.wav"
+        _write_test_wav(audio_path)
+
+        enhancement_calls = {"count": 0}
+        original_enhance = test_state.prompt_enhancement.enhance_for_generation
+
+        def spy_enhance(*args, **kwargs):
+            enhancement_calls["count"] += 1
+            return original_enhance(*args, **kwargs)
+
+        test_state.prompt_enhancement.enhance_for_generation = spy_enhance  # type: ignore[method-assign]
+
+        requests = (
+            {**_T2V_JSON, "resolution": "540p", "duration": 5},
+            {
+                **_T2V_JSON,
+                "resolution": "540p",
+                "duration": 5,
+                "imagePath": str(image_path),
+            },
+            {
+                **_T2V_JSON,
+                "resolution": "540p",
+                "duration": 5,
+                "audioPath": str(audio_path),
+            },
+        )
+        responses = [client.post("/api/generate", json=body) for body in requests]
+
+        for response in responses:
+            assert_http_error(
+                response,
+                status_code=422,
+                code=LOCAL_GENERATION_RAM_SHORTFALL,
+                message=(
+                    "This job needs 40 GB of system RAM but this machine has 32 GB. "
+                    "Close heavy programs; on desktops, more RAM is the real fix."
+                ),
+            )
+            assert response.json()["code"] != LOCAL_GENERATION_UNSUPPORTED
+            assert response.json()["code"] != VIDEO_JOB_TOO_LARGE
+        assert enhancement_calls["count"] == 0
+        assert fake_services.fast_video_pipeline.create_count == 0
+        assert fake_services.a2v_pipeline.create_count == 0
 
 
 class TestGenerationProgress:
@@ -2351,6 +4045,234 @@ class TestGenerationProgress:
         assert data["phase"] == "starting"
         assert data["cancellable"] is True
         test_state.generation.release_generation_start_reservation()
+
+    def test_running_reports_estimate_fixed_at_start(self, client, test_state):
+        pipeline = FakeFastVideoPipeline()
+        test_state.state.gpu_slot = GpuSlot(
+            active_pipeline=VideoPipelineState(
+                pipeline=pipeline,
+                is_compiled=False,
+                ltx_model_id="ltx-2.5-22b-distilled",
+                loading_mode="full_models_loading",
+            ),
+        )
+        test_state.generation.start_generation(
+            "running",
+            estimated=WallTimeEstimate(seconds=158, basis="measured", t2v_reuse=False),
+        )
+        test_state.generation.update_progress("inference", 50, 4, 8)
+
+        r = client.get("/api/generation/progress")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "running"
+        assert data["estimate"] == {
+            "seconds": 158,
+            "basis": "measured",
+            "t2vReuse": False,
+        }
+
+    def test_running_reports_no_estimate_by_default(self, client, test_state):
+        _fake_running_generation_state(test_state)
+
+        r = client.get("/api/generation/progress")
+        assert r.status_code == 200
+        data = r.json()
+        assert data["status"] == "running"
+        assert data["estimate"] is None
+
+
+def _configure_5090_windows_fast(test_state, vram_gib: float = 24) -> None:
+    _configure_windows_fast(test_state, vram_gib=vram_gib)
+    test_state.config.device = torch.device("cuda")
+    test_state.config.checkpoint_drive_type = "nvme"
+    test_state.config.gpu_device_name = "NVIDIA GeForce RTX 5090"
+
+
+class TestGenerateEstimate:
+    @pytest.fixture(autouse=True)
+    def _models(self, create_fake_model_files):
+        create_fake_model_files()
+
+    def test_measured_cell_returns_table_estimate(self, client, test_state):
+        _configure_5090_windows_fast(test_state)
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={"resolution": "540p", "duration": 5, "fps": 24, "feature": "t2v"},
+        )
+        assert r.status_code == 200
+        assert r.json()["estimate"] == {
+            "seconds": round(158 * 0.87),
+            "basis": "measured",
+            "t2vReuse": False,
+        }
+
+    def test_full_mode_cell_uses_full_column(self, client, test_state):
+        _configure_5090_windows_fast(test_state, vram_gib=32)
+        test_state.config.local_generations_mode = "full_models_loading"
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={"resolution": "540p", "duration": 5, "fps": 24, "feature": "t2v"},
+        )
+        assert r.status_code == 200
+        assert r.json()["estimate"] == {
+            "seconds": 121,
+            "basis": "measured",
+            "t2vReuse": False,
+        }
+
+    def test_i2v_and_a2v_flag_reuse(self, client, test_state):
+        _configure_5090_windows_fast(test_state)
+
+        for feature in ("i2v", "a2v"):
+            r = client.post(
+                "/api/generate/estimate",
+                json={
+                    "resolution": "540p",
+                    "duration": 5,
+                    "fps": 24,
+                    "feature": feature,
+                },
+            )
+            assert r.status_code == 200
+            estimate = r.json()["estimate"]
+            assert estimate is not None
+            assert estimate["seconds"] == round(158 * 0.87)
+            assert estimate["t2vReuse"] is True
+
+    def test_unlisted_cell_returns_null_estimate(self, client, test_state):
+        _configure_5090_windows_fast(test_state)
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={"resolution": "720p", "duration": 10, "fps": 24, "feature": "t2v"},
+        )
+        assert r.status_code == 200
+        assert r.json()["estimate"] is None
+
+    def test_off_class_hardware_returns_null_estimate(self, client, test_state):
+        _configure_5090_windows_fast(test_state)
+        test_state.config.gpu_device_name = "NVIDIA GeForce RTX 4090"
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={"resolution": "540p", "duration": 5, "fps": 24, "feature": "t2v"},
+        )
+        assert r.status_code == 200
+        assert r.json()["estimate"] is None
+
+    def test_auto_duration_returns_null_estimate(self, client, test_state):
+        _configure_5090_windows_fast(test_state)
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={
+                "resolution": "540p",
+                "duration": None,
+                "fps": 24,
+                "feature": "t2v",
+            },
+        )
+        assert r.status_code == 200
+        assert r.json()["estimate"] is None
+
+    def test_oversize_cell_mirrors_generate_422(self, client, test_state):
+        _configure_windows_fast(test_state, vram_gib=16)
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={"resolution": "1080p", "duration": 10, "fps": 24, "feature": "t2v"},
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 22.7 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+
+    def test_unsupported_mode_mirrors_generate_422(self, client, test_state):
+        _configure_windows_fast(test_state, vram_gib=16)
+        test_state.config.local_generations_mode = "unsupported"
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={"resolution": "540p", "duration": 5, "fps": 24, "feature": "t2v"},
+        )
+        assert_http_error(
+            r,
+            status_code=422,
+            code=LOCAL_GENERATION_UNSUPPORTED,
+            message=LOCAL_GENERATION_UNSUPPORTED_MESSAGE,
+        )
+
+    def test_estimate_21_9_refuses_where_16_9_passes_matching_generate(
+        self, client, test_state
+    ):
+        # Same box as test_16gb_540p_20s_21_9_returns_422_while_16_9_runs: the
+        # bug is estimate budgeting the 16:9 anchor for every shape, promising
+        # a 21:9 cell generate refuses.
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+
+        wide = client.post(
+            "/api/generate/estimate",
+            json={
+                "resolution": "540p",
+                "duration": 20,
+                "fps": 24,
+                "feature": "t2v",
+                "aspectRatio": "21:9",
+            },
+        )
+        assert_http_error(
+            wide,
+            status_code=422,
+            code=VIDEO_JOB_TOO_LARGE,
+            message=(
+                "This job needs 17.6 GB of GPU memory but this card has 16.0 GB. "
+                "Lower the resolution, duration, frame rate, or aspect width."
+            ),
+        )
+
+        landscape = client.post(
+            "/api/generate/estimate",
+            json={
+                "resolution": "540p",
+                "duration": 20,
+                "fps": 24,
+                "feature": "t2v",
+                "aspectRatio": "16:9",
+            },
+        )
+        assert landscape.status_code == 200
+
+    @pytest.mark.parametrize(
+        "aspect", ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
+    )
+    def test_estimate_accepts_every_advertised_local_ratio(
+        self, client, test_state, aspect: str
+    ):
+        # The estimate Literal admitted only 16:9/9:16 while every local cell
+        # advertises seven ratios — the other five 422d before budgeting.
+        test_state.config.vram_gb = 16
+        test_state.config.local_generations_mode = "streaming_models_loading"
+
+        r = client.post(
+            "/api/generate/estimate",
+            json={
+                "resolution": "540p",
+                "duration": 5,
+                "fps": 24,
+                "feature": "t2v",
+                "aspectRatio": aspect,
+            },
+        )
+        assert r.status_code == 200
 
 
 class TestGenerateImage:
@@ -2457,7 +4379,12 @@ class TestForcedApiGenerateImage:
 
         r = client.post("/api/generate-image", json={"prompt": "A cat"})
 
-        assert_http_error(r, status_code=500, code="FAL_API_KEY_NOT_CONFIGURED")
+        assert_http_error(
+            r,
+            status_code=422,
+            code=LOCAL_GENERATION_UNSUPPORTED,
+            message=LOCAL_GENERATION_UNSUPPORTED_MESSAGE,
+        )
 
     def test_generate_image_cancelled(self, client, test_state, fake_services):
         test_state.config.local_generations_mode = "unsupported"
@@ -2508,7 +4435,11 @@ class TestEmptyPromptRejected:
 
 
 class TestEnhancePromptFlag:
-    """Verify enhance_prompt is passed correctly to the text encoder API."""
+    """Verify enhance_prompt is passed correctly to the text encoder API.
+
+    Typed T2V prompts carry the flag by default (T2V toggle on). Provenance and the
+    T2V/I2V settings live in test_automatic_prompt_enhancement.py.
+    """
 
     def _setup_api_encoding(self, test_state, fake_services, create_fake_model_files):
         create_fake_model_files(model_id=_API_ENCODING_MODEL_ID)
@@ -2517,25 +4448,14 @@ class TestEnhancePromptFlag:
         test_state.state.app_settings.use_local_text_encoder = False
         fake_services.text_encoder.encode_responses.append(_FakeEncodingResult())
 
-    def test_t2v_enhance_enabled(self, client, test_state, fake_services, create_fake_model_files):
+    def test_t2v_enhances_server_side(self, client, test_state, fake_services, create_fake_model_files):
         self._setup_api_encoding(test_state, fake_services, create_fake_model_files)
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
 
         r = client.post("/api/generate", json=_T2V_JSON)
         assert r.status_code == 200
 
         assert len(fake_services.text_encoder.encode_calls) == 1
         assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is True
-
-    def test_t2v_enhance_disabled(self, client, test_state, fake_services, create_fake_model_files):
-        self._setup_api_encoding(test_state, fake_services, create_fake_model_files)
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = False
-
-        r = client.post("/api/generate", json=_T2V_JSON)
-        assert r.status_code == 200
-
-        assert len(fake_services.text_encoder.encode_calls) == 1
-        assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is False
 
     def test_empty_prompt_api_encoding_uses_placeholder(
         self, test_state, fake_services, create_fake_model_files
@@ -2552,9 +4472,8 @@ class TestEnhancePromptFlag:
         assert fake_services.text_encoder.encode_calls[0]["prompt"] == " "  # placeholder, not ""
         assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is False  # nothing to enhance
 
-    def test_i2v_enhance_enabled(self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path):
+    def test_i2v_enhances_server_side(self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path):
         self._setup_api_encoding(test_state, fake_services, create_fake_model_files)
-        test_state.state.app_settings.prompt_enhancer_enabled_i2v = True
         image_path = tmp_path / "input.png"
         image_path.write_bytes(make_test_image().getvalue())
 
@@ -2564,21 +4483,8 @@ class TestEnhancePromptFlag:
         assert len(fake_services.text_encoder.encode_calls) == 1
         assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is True
 
-    def test_i2v_enhance_disabled(self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path):
+    def test_a2v_without_image_enhances_server_side(self, client, test_state, fake_services, create_fake_model_files, tmp_path):
         self._setup_api_encoding(test_state, fake_services, create_fake_model_files)
-        test_state.state.app_settings.prompt_enhancer_enabled_i2v = False
-        image_path = tmp_path / "input.png"
-        image_path.write_bytes(make_test_image().getvalue())
-
-        r = client.post("/api/generate", json={**_T2V_JSON, "imagePath": str(image_path)})
-        assert r.status_code == 200
-
-        assert len(fake_services.text_encoder.encode_calls) == 1
-        assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is False
-
-    def test_a2v_without_image_uses_t2v_setting(self, client, test_state, fake_services, create_fake_model_files, tmp_path):
-        self._setup_api_encoding(test_state, fake_services, create_fake_model_files)
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
         audio_file = tmp_path / "test_audio.wav"
         _write_test_wav(audio_file)
 
@@ -2588,10 +4494,8 @@ class TestEnhancePromptFlag:
         assert len(fake_services.text_encoder.encode_calls) == 1
         assert fake_services.text_encoder.encode_calls[0]["enhance_prompt"] is True
 
-    def test_a2v_with_image_uses_i2v_setting(self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path):
+    def test_a2v_with_image_enhances_server_side(self, client, test_state, fake_services, create_fake_model_files, make_test_image, tmp_path):
         self._setup_api_encoding(test_state, fake_services, create_fake_model_files)
-        test_state.state.app_settings.prompt_enhancer_enabled_i2v = True
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = False
         audio_file = tmp_path / "test_audio.wav"
         _write_test_wav(audio_file)
         image_path = tmp_path / "input.png"
@@ -2610,7 +4514,6 @@ class TestEnhancePromptFlag:
         create_fake_model_files()
         test_state.state.app_settings.ltx_api_key = "test-key"
         test_state.state.app_settings.use_local_text_encoder = True
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
 
         r = client.post("/api/generate", json=_T2V_JSON)
         assert r.status_code == 200
@@ -2621,15 +4524,13 @@ class TestEnhancePromptFlag:
 class TestLocalEncodingEnhancement:
     """The rewrite that API encoding gets server-side has to happen here for local encoding.
 
-    Without it the enhancer setting silently does nothing whenever the local encoder is
-    selected, and the model sees the prompt exactly as typed.
+    Without it nothing rewrites the prompt whenever the local encoder is selected, and the model
+    sees the prompt exactly as typed.
     """
 
     def _setup_local(self, test_state, create_fake_model_files, *, with_enhancer: bool):
         create_fake_model_files(include_prompt_enhancer=with_enhancer)
         test_state.state.app_settings.use_local_text_encoder = True
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
-        test_state.state.app_settings.prompt_enhancer_enabled_i2v = True
 
     def test_t2v_prompt_is_enhanced_before_it_reaches_the_pipeline(
         self, client, test_state, fake_services, create_fake_model_files
@@ -2655,18 +4556,6 @@ class TestLocalEncodingEnhancement:
         assert r.status_code == 200
         assert len(fake_services.prompt_enhancer_pipeline.created_with) == 1
 
-    def test_disabled_setting_leaves_the_prompt_alone(
-        self, client, test_state, fake_services, create_fake_model_files
-    ):
-        self._setup_local(test_state, create_fake_model_files, with_enhancer=True)
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = False
-
-        r = client.post("/api/generate", json=_T2V_JSON)
-        assert r.status_code == 200
-
-        assert fake_services.prompt_enhancer_pipeline.enhance_t2v_calls == []
-        assert fake_services.fast_video_pipeline.generate_calls[0]["prompt"] == "test"
-
     def test_missing_enhancer_generates_with_the_prompt_as_typed(
         self, client, test_state, fake_services, create_fake_model_files
     ):
@@ -2685,7 +4574,6 @@ class TestLocalEncodingEnhancement:
         create_fake_model_files(model_id="ltx-2.3-22b-distilled-1.1")
         test_state.state.app_settings.active_ltx_model_id = "ltx-2.5-22b-distilled"
         test_state.state.app_settings.use_local_text_encoder = True
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
         fake_services.prompt_enhancer_pipeline.enhanced_prompt = "a long descriptive caption"
 
         r = client.post("/api/generate", json=_T2V_JSON)
@@ -2793,7 +4681,6 @@ class TestLocalEncodingEnhancement:
         test_state.state.app_settings.active_ltx_model_id = _API_ENCODING_MODEL_ID
         test_state.state.app_settings.ltx_api_key = "test-key"
         test_state.state.app_settings.use_local_text_encoder = False
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
         fake_services.text_encoder.encode_responses.append(_FakeEncodingResult())
 
         r = client.post("/api/generate", json=_T2V_JSON)
@@ -2856,96 +4743,3 @@ class TestA2VPipelineSelection:
         pipeline = fake_services.a2v_pipeline
         assert pipeline.create_checkpoints[-1].endswith("ltx-2.5-22b-distilled-transformer-bf16.safetensors")
         assert pipeline.create_stage_2_loras[-1] is None
-
-
-class TestLoraTriggerThroughEnhancement:
-    """A leading LoRA trigger survives the generation-time rewrite.
-
-    Found on a personal character LoRA: the local enhancer turned "m4nrw woman, ..." into
-    "A close-up portrait frames a woman, identified as Manon ..." and the LoRA, never
-    triggered, painted somebody else.
-    """
-
-    _REWRITE = "A close-up portrait frames a woman, identified as Manon, in a dark studio."
-
-    def _setup(self, test_state, fake_services, create_fake_model_files):
-        create_fake_model_files(include_prompt_enhancer=True)
-        test_state.state.app_settings.use_local_text_encoder = True
-        test_state.state.app_settings.prompt_enhancer_enabled_t2v = True
-        test_state.state.app_settings.prompt_enhancer_enabled_i2v = True
-        fake_services.prompt_enhancer_pipeline.enhanced_prompt = self._REWRITE
-
-    def test_trigger_is_kept_in_front_when_a_lora_is_selected(
-        self, client, test_state, fake_services, create_fake_model_files, create_fake_lora
-    ):
-        self._setup(test_state, fake_services, create_fake_model_files)
-        lora_ref = create_fake_lora("manon_step0800.safetensors")
-
-        r = client.post(
-            "/api/generate",
-            json={
-                **_T2V_JSON,
-                "prompt": "m4nrw woman, close-up portrait, dark studio background",
-                "loras": [{"ref": lora_ref, "scale": 1.0}],
-            },
-        )
-
-        assert r.status_code == 200
-        prompt = fake_services.fast_video_pipeline.generate_calls[0]["prompt"]
-        assert prompt.startswith("m4nrw ")
-        assert self._REWRITE in prompt
-
-    def test_without_a_lora_the_rewrite_is_left_alone(
-        self, client, test_state, fake_services, create_fake_model_files
-    ):
-        self._setup(test_state, fake_services, create_fake_model_files)
-
-        r = client.post(
-            "/api/generate",
-            json={**_T2V_JSON, "prompt": "m4nrw woman, close-up portrait"},
-        )
-
-        assert r.status_code == 200
-        assert fake_services.fast_video_pipeline.generate_calls[0]["prompt"] == self._REWRITE
-
-    def test_a_prompt_without_a_trigger_is_not_touched(
-        self, client, test_state, fake_services, create_fake_model_files, create_fake_lora
-    ):
-        self._setup(test_state, fake_services, create_fake_model_files)
-        lora_ref = create_fake_lora("style.safetensors")
-
-        r = client.post(
-            "/api/generate",
-            json={
-                **_T2V_JSON,
-                "prompt": "A woman in a dark studio",
-                "loras": [{"ref": lora_ref, "scale": 1.0}],
-            },
-        )
-
-        assert r.status_code == 200
-        assert fake_services.fast_video_pipeline.generate_calls[0]["prompt"] == self._REWRITE
-
-    def test_audio_to_video_keeps_the_trigger_too(
-        self, client, test_state, fake_services, create_fake_model_files, create_fake_lora, tmp_path
-    ):
-        self._setup(test_state, fake_services, create_fake_model_files)
-        lora_ref = create_fake_lora("manon_step0800.safetensors")
-        audio_file = tmp_path / "test_audio.wav"
-        _write_test_wav(audio_file)
-
-        r = client.post(
-            "/api/generate",
-            json={
-                "prompt": "m4nrw woman, close-up portrait, she speaks to camera",
-                "resolution": "540p",
-                "model": "fast",
-                "duration": 5,
-                "fps": 24,
-                "audioPath": str(audio_file),
-                "loras": [{"ref": lora_ref, "scale": 1.0}],
-            },
-        )
-
-        assert r.status_code == 200
-        assert fake_services.a2v_pipeline.generate_calls[0]["prompt"].startswith("m4nrw ")

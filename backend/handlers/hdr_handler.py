@@ -14,6 +14,7 @@ from api_types import HdrConvertCompleteResponse, HdrConvertRequest, HdrConvertR
 from handlers.base import StateHandlerBase
 from handlers.generation_handler import GenerationHandler
 from handlers.outputs_handler import write_generation_sidecar
+from services.hdr_pipeline.ltx_hdr_pipeline import exr_dir_for
 from handlers.pipelines_handler import PipelinesHandler
 from services.interfaces import VideoProcessor
 from state.app_state_types import AppState
@@ -76,8 +77,8 @@ class HdrHandler(StateHandlerBase):
             status="complete",
             video_path=str(output_path),
             # The encoder derives this from the master's stem; mirrored rather than
-            # returned by it, so a change there must be reflected here.
-            exr_dir=str(output_path.with_suffix("")) + "_exr",
+            # returned by it, so a change there must be reflected in exr_dir_for.
+            exr_dir=str(exr_dir_for(output_path)),
         )
 
     def _convert_on_gpu(

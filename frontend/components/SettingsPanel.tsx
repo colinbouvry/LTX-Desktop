@@ -5,6 +5,8 @@ import {
   areVideoGenerationSettingsEquivalent,
   resolveVideoGenerationOptions,
   sanitizeVideoGenerationSettings,
+  untrainedAspectRatioWarning,
+  orderAspectRatiosForPicker,
   type VideoGenerationModelSpecItem,
   type VideoGenerationPipeline,
 } from '../lib/video-generation-model-specs'
@@ -70,6 +72,7 @@ export function SettingsPanel({
       hasAudio,
       minimumDuration,
       durationSelection: hideDuration ? 'smallest_valid' : 'preserve',
+      budgetMode: 'reckless',
     })
   }, [hasAudio, hideDuration, isImageMode, minimumDuration, settings, videoModelSpecs])
 
@@ -79,6 +82,7 @@ export function SettingsPanel({
       hasAudio,
       minimumDuration,
       durationSelection: hideDuration ? 'smallest_valid' : 'preserve',
+      budgetMode: 'reckless',
     })
     if (!sanitized) return
     if (!areVideoGenerationSettingsEquivalent(settings, sanitized)) {
@@ -98,6 +102,7 @@ export function SettingsPanel({
       hasAudio,
       minimumDuration,
       durationSelection: hideDuration ? 'smallest_valid' : 'preserve',
+      budgetMode: 'reckless',
     })
     if (sanitized) {
       onSettingsChange(sanitized)
@@ -141,7 +146,7 @@ export function SettingsPanel({
 
   if (!videoModelSpecs || videoModelSpecs.length === 0 || !resolvedVideoOptions || !resolvedVideoOptions.hasCompatibleOptions) {
     return (
-      <div className="rounded-lg border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-500">
+      <div className="rounded-lg border border-separator bg-surface-tertiary px-3 py-2 text-xs text-fg-tertiary">
         {videoSettingsMessage || 'Loading generation settings...'}
       </div>
     )
@@ -224,19 +229,21 @@ export function SettingsPanel({
       {/* Aspect Ratio */}
       <Select
         label="Aspect Ratio"
-        value={settings.aspectRatio || '16:9'}
+        value={resolvedVideoOptions.selectedAspectRatio ?? settings.aspectRatio ?? '16:9'}
         onChange={(e) => handleChange('aspectRatio', e.target.value)}
         disabled={disabled}
       >
-        <option value="16:9">16:9 Landscape</option>
-        <option value="9:16">9:16 Portrait</option>
-        {/* Local-only ratios: the API path rejects anything outside 16:9/9:16
-            (FORCED_API_ALLOWED_ASPECT_RATIOS in video_generation_handler.py). */}
-        <option value="32:9">32:9 Super ultrawide (local)</option>
-        <option value="21:9">21:9 Cinemascope (local)</option>
-        <option value="4:3">4:3 Classic (local)</option>
-        <option value="3:4">3:4 Portrait (local)</option>
-        <option value="1:1">1:1 Square (local)</option>
+        {orderAspectRatiosForPicker(resolvedVideoOptions.aspectRatioOptions).map(
+          (aspectRatio) => (
+          <option
+            key={aspectRatio}
+            value={aspectRatio}
+            title={untrainedAspectRatioWarning(aspectRatio)}
+          >
+            {aspectRatio}
+          </option>
+          ),
+        )}
       </Select>
 
       {/* Audio and Camera Motion Row */}

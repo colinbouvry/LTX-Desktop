@@ -1,273 +1,154 @@
 # LTX Desktop
 
-LTX Desktop is an open-source desktop app for generating videos with LTX models — locally on supported Windows/Linux NVIDIA GPUs or Apple Silicon Macs, with an API mode for unsupported hardware. Local generation defaults to **LTX 2.5 Fast**; **LTX 2.3 Fast** remains available. **LTX 2.5 Pro** is API-only.
+[Features](#features) | [Download](#install) | [System requirements](#system-requirements) | [Guides](#guides) | [FAQ](https://ltx.io/ltx-desktop) | [Development](docs/DEVELOPMENT.md)
+
+LTX Desktop is an open-source desktop app for AI video generation with LTX models. It runs locally on supported Windows and Linux NVIDIA GPUs and on Apple Silicon Macs. Generation runs on your own hardware. Prompts and media leave your computer only when you use an optional cloud feature, such as API text encoding or Gemini prompt enhancement.
 
 > **Status: Beta.** Expect breaking changes.
-> Frontend architecture is under active refactor; large UI PRs may be declined for now (see [`CONTRIBUTING.md`](docs/CONTRIBUTING.md)).
+> Frontend architecture is under active refactor. Large UI PRs may be declined for now (see [`CONTRIBUTING.md`](docs/CONTRIBUTING.md)).
 
 <p align="center">
-  <img src="images/gen-space.png" alt="Gen Space" width="70%">
-</p>
-
-<p align="center">
-  <img src="images/video-editor.png" alt="Video Editor" width="70%">
-</p>
-
-<p align="center">
-  <img src="images/timeline-gap-fill.png" alt="Timeline gap fill" width="70%">
+  <picture>
+    <source media="(prefers-color-scheme: light)" srcset="images/home-light.webp">
+    <img src="images/home-dark.webp" alt="LTX Desktop home screen with the tool gallery" width="85%">
+  </picture>
 </p>
 
 ## Features
 
-- Text-to-video generation
-- Image-to-video generation
-- Audio-to-video generation
-- Video edit generation (Retake) — local **LTX 2.3 Fast**, or Pro on the API
-- Text-to-image generation
-- Image editing (image-to-image)
-- Local **LTX 2.5 Fast** generation (default); switch to **LTX 2.3 Fast** in Settings
-- LoRA support for local video generation
-- Catalog-aware prompt enhancement (video, image generation, and image editing) — local or via the Gemini API
-- Video Editor Interface
-- Video Editing Projects
+The app opens on a gallery of ready-to-use tools. Generations run through one shared queue and land in an Assets library.
 
-## Local vs API mode
+- **Video generation.** Text to Video, Image to Video (start frame, optional end frame), and Audio to Video. All run locally.
+- **Video editing.** **Retake** regenerates a selected part of a clip. **Extend** adds frames before or after a clip.
+- **IC-LoRA tools.** Video-to-video effects such as Day to Night, Deblur, Colorization, Clean Plate, and Layout to Render.
+- **LoRA recipes.** One-click styles and camera moves such as Cozy Felt, Claymation, Dolly In, and Jib Up.
+- **Prompt enhancement.** Automatic prompt rewriting before local generation. The manual **Enhance** button appears when auto-enhance is off.
+- **Generation queue and Assets library.** Reorder or cancel jobs. Generations and assets persist across restarts.
+- **Assistant.** A chat that finds your assets and queues local videos, recipes, extensions, and retakes, using the Gemini API or a local Qwen model. See [Assistant](#assistant).
+- **Remote.** Use the app from a phone on the same network. See [Remote](#remote).
+- **Light and dark themes.** Choose **System** (default), **Light**, or **Dark** in **Settings > General > Appearance**.
+- **Deep links.** Open a tool with `ltxdesktop://fetcher/{tool}`, for example `ltxdesktop://fetcher/t2v`. Open the Assets library with `ltxdesktop://assets`.
 
-| Platform / hardware | Generation mode | Notes |
-| --- | --- | --- |
-| Windows + CUDA GPU with **≥16GB VRAM** | Local generation | Downloads model weights locally |
-| Windows (no CUDA, <16GB VRAM, or unknown VRAM) | API-only | **LTX API key required** |
-| Linux + CUDA GPU with **≥16GB VRAM** | Local generation | Downloads model weights locally |
-| Linux (no CUDA, <16GB VRAM, or unknown VRAM) | API-only | **LTX API key required** |
-| macOS, Apple Silicon with **≥15GB free RAM** | Local generation | Downloads model weights locally; runs on MPS |
-| macOS, Apple Silicon with <15GB free RAM, or Intel Mac | API-only | **LTX API key required** |
+<p align="center">
+  <img src="images/text-to-video.webp" alt="Text to Video with a finished result" width="49%">
+  <img src="images/ic-lora-day-to-night.webp" alt="Day to Night IC-LoRA tool with a source video and result" width="49%">
+</p>
+<p align="center">
+  <img src="images/retake.webp" alt="Retake with a selected region on the clip timeline" width="49%">
+  <img src="images/queue.webp" alt="Generation queue with running, pending, and done jobs" width="49%">
+</p>
 
-In API-only mode, available resolutions/durations may be limited to what the API supports. The API path also offers **LTX 2.5 Fast**, **LTX 2.5 Pro**, and 2.3 Fast/Pro.
+### Tools
 
-### Local models
+| Section | Tool | Input | What it does |
+| --- | --- | --- | --- |
+| Workflows | Text to Video | Prompt | Generates a video with matching audio from a text prompt |
+| Workflows | Image to Video | Start frame, optional end frame | Animates a still image, or interpolates between two frames |
+| Workflows | Audio to Video | Audio (upload or microphone), optional start frame | Generates visuals synchronized to an audio track |
+| Post production | Retake | Video | Regenerates a selected part of a clip |
+| Post production | Extend | Video | Adds frames before or after a clip |
+| Post production, VFX | IC-LoRA tools | Video (and a look image for some) | Effects that keep the motion and framing of the source |
+| Styles, Camera & motion | LoRA recipes | Prompt, start frame, or both frames | Styles and camera moves |
 
-| Model | Where | Notes |
-| --- | --- | --- |
-| **LTX 2.5 Fast** | Local (default) and API | t2v / i2v / a2v, IC-LoRA, user LoRAs. No local Retake or Extend. |
-| **LTX 2.3 Fast** | Local and API | Full local feature set, including Retake and Extend. |
-| **LTX 2.5 Pro** / **2.3 Pro** | API only | Paid cloud generation. |
+Every setting for every tool is in [`docs/tools-and-options.md`](docs/tools-and-options.md).
 
-Switch the active local checkpoint in **Settings > Models**. Newer weights (including 2.5) are gated on Hugging Face — sign in and accept the license before downloading.
-
-## System requirements
-
-### Windows (local generation)
-
-- Windows 10/11 (x64)
-- NVIDIA GPU with CUDA support and **≥16GB VRAM** (more is better)
-- 16GB+ RAM (32GB recommended)
-- **160GB+ free disk space** (for model weights, Python environment, and outputs)
-
-### Linux (local generation)
-
-- Ubuntu 22.04+ or similar distro (x64 or arm64)
-- NVIDIA GPU with CUDA support and **≥16GB VRAM** (more is better)
-- NVIDIA driver installed (PyTorch bundles the CUDA runtime)
-- 16GB+ RAM (32GB recommended)
-- Plenty of free disk space for model weights and outputs
-
-### macOS (local generation)
-
-- Apple Silicon (arm64) — Intel Macs have no MPS backend and stay in API-only mode
-- macOS 13+ (Ventura)
-- **≥15GB free RAM** (not total — the OS/Electron/app already use some); more avoids weight streaming from disk
-- Plenty of free disk space for model weights and outputs
-
-Below the free-RAM floor, or on an Intel Mac, the app falls back to API-only mode instead — same as underpowered Windows/Linux hardware (see the table above). API-only mode just needs a stable internet connection.
-
-**How the RAM check works.** The app checks *free* RAM — not total — and only **once**, at launch (when the Python backend process starts). It is not re-checked while the app is running. If other apps are using memory at that moment, you can land in API-only mode even on a capable Mac.
-
-If you have 32GB+ of total RAM but still see API-only mode: close memory-heavy apps (browsers are usually the biggest offender), then **quit and relaunch LTX Desktop** — freeing memory while the app is already open has no effect, since the check doesn't run again until the next launch.
+Looking for Gen Space or the Video Editor? See [`docs/gen-space-and-video-editor.md`](docs/gen-space-and-video-editor.md).
 
 ## Install
 
-1. Download the latest installer from GitHub Releases: [Releases](../../releases)
-2. Install and launch **LTX Desktop**
-3. Complete first-run setup (Hugging Face sign-in may be required to download gated 2.5 weights)
+1. Download the installer for your platform from the [latest release](https://github.com/Lightricks/LTX-Desktop/releases/latest):
+   - **Windows (x64):** [`LTX-Desktop-Setup.exe`](https://github.com/Lightricks/LTX-Desktop/releases/latest/download/LTX-Desktop-Setup.exe)
+   - **macOS (Apple Silicon):** [`LTX-Desktop-arm64.dmg`](https://github.com/Lightricks/LTX-Desktop/releases/latest/download/LTX-Desktop-arm64.dmg)
+   - **Linux (x64):** [`LTX-Desktop-x86_64.AppImage`](https://github.com/Lightricks/LTX-Desktop/releases/latest/download/LTX-Desktop-x86_64.AppImage) or [`LTX-Desktop-amd64.deb`](https://github.com/Lightricks/LTX-Desktop/releases/latest/download/LTX-Desktop-amd64.deb)
+   - **Linux (arm64):** [`LTX-Desktop-arm64.AppImage`](https://github.com/Lightricks/LTX-Desktop/releases/latest/download/LTX-Desktop-arm64.AppImage) or [`LTX-Desktop-arm64.deb`](https://github.com/Lightricks/LTX-Desktop/releases/latest/download/LTX-Desktop-arm64.deb)
+2. Install and launch **LTX Desktop**.
+3. Complete the first-run Setup screen: Hugging Face sign-in (required for gated models such as the 2.5 weights), API keys, and model downloads.
 
-Packaged installs check GitHub Releases for updates and apply them when you quit the app.
+**Updates.** Packaged installs check GitHub Releases for updates at startup and every 4 hours. Automatic checks are on by default. Turn them off in **Settings > About**, where you can also check manually.
 
-## First run & data locations
+- **macOS:** The app downloads an update in the background and installs it when you quit.
+- **Windows and Linux:** The app shows a prompt. Download the update, then restart to install it. The app does not restart while a generation runs.
 
-LTX Desktop stores app data (settings, models, logs) in:
+Release notes are on the [GitHub releases page](https://github.com/Lightricks/LTX-Desktop/releases).
 
-- **Windows:** `%LOCALAPPDATA%\LTXDesktop\`
-- **macOS:** `~/Library/Application Support/LTXDesktop/`
-- **Linux:** `$XDG_DATA_HOME/LTXDesktop/` (default: `~/.local/share/LTXDesktop/`)
+### System requirements
 
-Model weights are downloaded into the `models/` subfolder (this can be large and may take time).
+These are the requirements for local generation. They match the [LTX Desktop page](https://ltx.io/ltx-desktop).
 
-On first launch you may be prompted to sign in to Hugging Face and accept model license terms (2.5 weights are gated; license text is fetched from Hugging Face). Requires internet.
+| Platform | Requirements |
+| --- | --- |
+| **Windows 10/11** (64-bit) | NVIDIA GPU with CUDA and **24 GB or more VRAM** (32 GB recommended). 32 GB RAM. |
+| **Linux** (Ubuntu 22.04+ or similar, x64 or arm64) | NVIDIA GPU with CUDA and **24 GB or more VRAM** (32 GB recommended), NVIDIA driver installed. 32 GB RAM. |
+| **macOS 26+** (Tahoe) | Apple Silicon (M1 or later) with **48 GB or more** for full local generation. Apple Silicon with 32 GB is limited to 540p and 5 s. Apple Silicon with less than 24 GB, and Intel Macs, use the Gen Space API only. |
 
-Text encoding: to generate videos you must configure text encoding:
+The app itself needs **macOS 14 or later**. On macOS 14 and 15, local generation is not available and the app shows the **Coming soon to your device** notice. macOS 13 and earlier cannot run the app.
 
-- **LTX API key** (cloud text encoding) — **text encoding via the API is completely FREE** and highly recommended to speed up inference and save memory. Generate a free API key at the [LTX Console](https://console.ltx.video/). [Read more](https://ltx.io/model/model-blog/ltx-2-better-control-for-real-workflows).
-- **Local Text Encoder** (extra download; enables fully-local operation on supported hardware) — if you don't wish to generate an API key, you can encode text locally via the settings menu.
+All platforms need **100 GB or more** of free disk space. Plan for up to **160 GB or more** if you add LoRAs and IC-LoRAs.
 
-## LoRA/IC-LoRA Library
+The app offers local generation on lower-spec machines, but we do not recommend them. The app checks 9 GiB VRAM on Windows with an fp8-capable GPU (15 GiB on other CUDA setups), 32 GiB total RAM on macOS, and macOS 26 or later. Below these floors, the app shows a **Coming soon to your device** notice instead of the generation tools. Assets, Settings, Gen Space, and the Video Editor stay available. Cloud APIs are optional. An LTX API key is never required to start.
 
-LoRA adapters let you steer **local** video generation toward a specific style or subject. They apply to local generation (Windows/Linux NVIDIA hardware or Apple Silicon Macs), for text-to-video, image-to-video, and audio-to-video — not in API/cloud mode.
+See [`docs/local-compat-matrix.md`](docs/local-compat-matrix.md) for the tool-by-hardware table.
 
-In local mode, **Browse LoRAs** (styles/subjects for text/image/audio-to-video) and **Browse IC-LoRAs** (in-context effects, e.g. video-to-video) open a built-in library of ready-to-download LoRAs — no manual file placement needed. Each entry shows a preview, its instructions, and a link to its Hugging Face page; some gated models require signing in with Hugging Face first. Entries authored by **LTX** are official; everything else is community-contributed and flagged with a disclaimer that LTX doesn't endorse or take responsibility for it.
+## Models
 
-### Custom LoRAs
+- **LTX 2.5 Fast** is the default local model. It runs every tool.
+- **LTX 2.3 Fast** is the previous generation. It runs the same tools. Pick it in a tool's **Model** menu.
+- **LTX 2.5 Pro** and **2.3 Pro** are API only, in Gen Space and the Video Editor.
 
-You can also use your own `.safetensors` LoRA files instead of (or alongside) the library.
+The 2.5 weights and some LoRAs are gated on Hugging Face. Manage all models in **Settings > Models**. See [`docs/models-and-loras.md`](docs/models-and-loras.md) for gated models, the LoRA library, and how to add your own LoRAs.
 
-**Which LoRAs are supported.** Local generation uses **LTX‑2.5 Fast** or **LTX‑2.3 Fast** (both 22B distilled). Catalog entries list the models they support (typically both). LoRAs labeled **LTX‑2**, **LTX‑2.3**, or **LTX‑2.5** target this family and are supported. This includes LoRAs exported from ComfyUI for LTX‑Video (their key names are remapped automatically). A LoRA whose tensors don't match the active model is simply skipped, so it has no effect rather than producing an error. LoRAs built for other base models (e.g. SDXL, Wan, Hunyuan, or older LTXV 0.9.x) target a different architecture and will not take effect.
+## Assistant
 
-**Where to put the files.** Library downloads land in their own subfolder under `loras/` (one per LoRA), so it's safe to drop your own `.safetensors` files straight into the `loras/` (or `lora/`) subfolder of your models folder:
+The Assistant is a chat for Explore. Describe what you want ("four 5-second clips of a puffin, claymation style", "extend this to 10 seconds", "make this night") and it queues the jobs on the same local generation queue as Home, then reports the results. Open it from the sidebar, or use **Ask assistant** on an asset to attach it. It also works from a phone over [Remote](#remote).
 
-```
-models/
-└── loras/
-    ├── cinematic.safetensors
-    ├── claymation.safetensors
-    └── <lora-id>/              ← library download, one subfolder per LoRA
-        └── model.safetensors
-```
+- **Model:** choose **Gemini API** (uses your Gemini key) or a local **Qwen 3.5 9B** in **Settings > General > Assistant**. Download Qwen in **Settings > Models > Assistant models**; local mode never falls back to the cloud. Desktop and Remote share this one choice; switching model from either composer changes it everywhere.
+- **What it can do:** text-, image- and audio-to-video, the Explore style and motion recipes, video recipes such as Day to Night or Restore, extend and retake. Video generation is always local; there is no cloud video tool.
+- **What it can't do:** download models, change settings, use your own LoRAs, or place more than a start and end frame. It says so instead of guessing.
+- **Privacy:** with Gemini, your messages, the chat history, asset metadata and small thumbnails of attached or viewed assets are sent to Google. Local mode keeps everything on your machine.
 
-> **Use the `loras/` subfolder.** A file is detected as a LoRA only if it lives in a folder named `loras`/`lora` **or** its filename contains `lora` — and many LoRAs aren't named that way. Dropping them straight into `loras/` is the reliable option; it won't collide with library downloads, which each get their own subfolder. Subfolders are scanned recursively, so further nesting is fine.
+See [`docs/desktop-assistant.md`](docs/desktop-assistant.md) for how it works.
 
-Your models folder is the location you chose during setup, or the default for your platform:
+## Remote
 
-- **Windows:** `%LOCALAPPDATA%\LTXDesktop\models\`
-- **macOS:** `~/Library/Application Support/LTXDesktop/models/`
-- **Linux:** `$XDG_DATA_HOME/LTXDesktop/models/` (default: `~/.local/share/LTXDesktop/models/`)
+Remote lets a phone or another computer use the app from a browser on the same network. It uses the same queue, Assets library, and GPU as the desktop app. No generation runs on the phone.
 
-**When the LoRA button appears.** In the generation view, a **LoRA** selector appears next to the other video settings (FPS, aspect ratio) only when **all** of these are true:
+1. Open **Remote** in the sidebar and turn Remote on. The sidebar hides **Remote** when local generation is not available.
+2. Scan the QR code with your phone, or copy the link.
+3. Open the tools from the phone's home screen. The Remote page on the desktop lists connected devices. You can revoke any device.
 
-1. You're in **Video** generation mode (not Image, Retake, or IC‑LoRA).
-2. You're generating **locally** — not in API/cloud generation mode.
-3. **At least one** LoRA file is detected in the models folder.
+<p align="center">
+  <img src="images/remote-desktop.webp" alt="Remote page on the desktop with the pairing QR code" width="60%">
+  <img src="images/remote-phone.webp" alt="Remote home screen on a phone" width="22%">
+</p>
 
-Open the selector to tick one or more LoRAs and adjust each one's strength. If you added files while the app was already open, reopen the generation view (or restart the app) — the installed‑LoRA list is read on load.
+For the architecture and API boundary, see [`docs/remote-lan.md`](docs/remote-lan.md).
 
-## API keys, cost, and privacy
+## Guides
 
-### LTX API key
-
-The LTX API is used for:
-
-- **Cloud text encoding and prompt enhancement** — **FREE**; text encoding is highly recommended to speed up inference and save memory
-- API-based video generations (required on unsupported hardware; optional Fast/Pro cloud generations including **LTX 2.5**) — paid
-- Retake — paid
-
-An LTX API key is required in API-only mode, but optional for local generation if you enable the Local Text Encoder.
-
-Generate a FREE API key at the [LTX Console](https://console.ltx.video/). Text encoding is free; video generation API usage is paid. [Read more](https://ltx.io/model/model-blog/ltx-2-better-control-for-real-workflows).
-
-When you use API-backed features, prompts and media inputs are sent to the API service. Your API key is stored locally in your app data folder — treat it like a secret.
-
-### fal API key (optional)
-
-Used for Z Image Turbo text-to-image generation and image editing (image-to-image) in API mode. When enabled, image generation/editing requests are sent to fal.ai. You can also opt into API-based image generation from **Settings > General > Images Generation** even on hardware that supports local generation.
-
-Create an API key in the [fal dashboard](https://fal.ai/dashboard/keys).
-
-### Gemini API key (optional)
-
-Used for AI prompt suggestions (timeline gap fill) and, as an alternative to the local text encoder, for the **Enhance** prompt button's "API" mode — the same catalog-aware prompt rewriting, without needing the Local Text Encoder downloaded. When enabled, prompt context and frames/reference images may be sent to Google Gemini.
-
-## Architecture
-
-LTX Desktop is split into three main layers:
-
-- **Renderer (`frontend/`)**: TypeScript + React UI.
-  - Calls the local backend over HTTP at `http://localhost:8000`.
-  - Talks to Electron via the preload bridge (`window.electronAPI`).
-- **Electron (`electron/`)**: TypeScript main process + preload.
-  - Owns app lifecycle and OS integration (file dialogs, native export via ffmpeg, starting/managing the Python backend).
-  - Security: renderer is sandboxed (`contextIsolation: true`, `nodeIntegration: false`).
-- **Backend (`backend/`)**: Python + FastAPI local server.
-  - Orchestrates generation, model downloads, and GPU execution.
-  - Calls external APIs only when API-backed features are used.
-
-```mermaid
-graph TD
-  UI["Renderer (React + TS)"] -->|HTTP: localhost:8000| BE["Backend (FastAPI + Python)"]
-  UI -->|IPC via preload: window.electronAPI| EL["Electron main (TS)"]
-  EL --> OS["OS integration (files, dialogs, ffmpeg, process mgmt)"]
-  BE --> GPU["Local models + GPU (when supported)"]
-  BE --> EXT["External APIs (only for API-backed features)"]
-  EL --> DATA["App data folder (settings/models/logs)"]
-  BE --> DATA
-```
-
-## Development (quickstart)
-
-Prereqs:
-
-- Node.js
-- `uv` (Python package manager)
-- Python 3.13+
-- Git
-
-Setup:
-
-```bash
-pnpm setup:dev
-```
-
-Run:
-
-```bash
-pnpm dev
-```
-
-Debug:
-
-```bash
-pnpm dev:debug
-```
-
-`dev:debug` starts Electron with inspector enabled and starts the Python backend with `debugpy`.
-
-Typecheck:
-
-```bash
-pnpm typecheck
-```
-
-Backend tests:
-
-```bash
-pnpm backend:test
-```
-
-Performance & validation:
-
-```bash
-pnpm perf:dev
-```
-
-Starts the backend headless and opens the performance runner dashboard — soak/leak
-tests, cold-start latency, VRAM-fit-per-GPU, output-integrity, and a full
-feature-surface sanity sweep, all against the same backend the app ships. See
-[`backend/performance_runner/README.md`](backend/performance_runner/README.md).
-
-Building installers:
-- See [`INSTALLER.md`](docs/INSTALLER.md)
+- [`docs/tools-and-options.md`](docs/tools-and-options.md): every tool and setting, and how prompt enhancement works
+- [`docs/models-and-loras.md`](docs/models-and-loras.md): models, gated models, LoRA library, custom LoRAs
+- [`docs/setup-and-settings.md`](docs/setup-and-settings.md): per-platform requirements, first run, data folders, text encoding, Settings tabs
+- [`docs/api-keys-and-privacy.md`](docs/api-keys-and-privacy.md): LTX, fal, and Gemini keys, cost, and privacy
+- [`docs/desktop-assistant.md`](docs/desktop-assistant.md): the Assistant's tools, runs, providers, and local runtime
+- [`docs/remote-lan.md`](docs/remote-lan.md): Remote architecture and API boundary
+- [`docs/gen-space-and-video-editor.md`](docs/gen-space-and-video-editor.md): the original Gen Space and Video Editor interfaces
+- [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md): architecture, commands, and build steps for developers
+- [FAQ](https://ltx.io/ltx-desktop): common questions, on the LTX Desktop page
 
 ## Telemetry
 
-LTX Desktop collects minimal, anonymous usage analytics (app version, platform, and a random installation ID) to help prioritize development. No personal information or generated content is collected. Analytics is enabled by default and can be disabled in **Settings > General > Anonymous Analytics**. See [`TELEMETRY.md`](docs/TELEMETRY.md) for details.
+LTX Desktop collects minimal, anonymous usage analytics to help prioritize development. It collects no personal information and no generated content. Analytics is on by default. Turn it off in **Settings > General > Anonymous Analytics**. See [`TELEMETRY.md`](docs/TELEMETRY.md) for the full list of data that the app collects.
 
-## Docs
+## Development (quickstart)
 
-- [`INSTALLER.md`](docs/INSTALLER.md) — building installers
-- [`TELEMETRY.md`](docs/TELEMETRY.md) — telemetry and privacy
-- [`backend/architecture.md`](backend/architecture.md) — backend architecture
-- [`backend/performance_runner/README.md`](backend/performance_runner/README.md) — performance & validation harness
+Prerequisites: Node.js, `pnpm`, `uv`, Python 3.12+, and Git.
 
-## Changelog
+```bash
+pnpm setup:dev   # one-time setup
+pnpm dev         # run the app
+```
 
-Release notes live on the [GitHub releases page](https://github.com/Lightricks/LTX-Desktop/releases).
+For the architecture, all commands, and build steps, see [`docs/DEVELOPMENT.md`](docs/DEVELOPMENT.md).
 
 ## Contributing
 
@@ -275,8 +156,8 @@ See [`CONTRIBUTING.md`](docs/CONTRIBUTING.md).
 
 ## License
 
-Apache-2.0 — see [`LICENSE.txt`](LICENSE.txt).
+Apache-2.0. See [`LICENSE.txt`](LICENSE.txt).
 
-Third-party notices (including model licenses/terms): [`NOTICES.md`](NOTICES.md).
+Third-party notices (including model licenses and terms): [`NOTICES.md`](NOTICES.md).
 
-Model weights are downloaded separately and may be governed by additional licenses/terms.
+Model weights are downloaded separately. Additional licenses and terms can apply.

@@ -13,6 +13,8 @@ from uuid import uuid4
 
 from _routes._errors import HTTPError
 from api_types import (
+    ActiveIcLoraDownloadResponse,
+    ActiveLoraDownloadResponse,
     CatalogDownloadStartResponse,
     CatalogDownloadStatus,
     IcLoraDownloadProgressResponse,
@@ -24,14 +26,22 @@ from api_types import (
     LoraListResponse,
 )
 from handlers.base import StateHandlerBase, with_state_lock
+from handlers.checkpoint_files import commit_staged_checkpoint, stage_checkpoint
 from handlers.hf_auth_utils import optional_hf_token, require_hf_token
+from runtime_config.ic_lora_high_res import HIGH_RES_ONLY_IC_LORAS
+from runtime_config.ic_lora_job_budget import with_budgeted_duration_controls
 from runtime_config.model_download_specs import (
+    catalog_item_visible_for_installed_ltx,
     downloaded_ic_lora_variant_ids,
     downloaded_lora_variant_ids,
+    get_model_cp_spec,
+    missing_checkpoints,
+    resolve_catalog_staging_dir,
+    resolve_catalog_staging_root,
     resolve_lora_path,
     resolve_ic_lora_path,
 )
-from services.interfaces import ModelDownloader, TaskRunner
+from services.interfaces import GpuInfo, ModelDownloader, TaskRunner
 from services.lora_catalog import LoraCatalogProvider
 from services.lora_catalog.media_urls import with_resolved_media
 from state.app_state_types import (
@@ -71,6 +81,12 @@ def _lookup_ic_lora(catalog: LoraCatalogProvider, item_id: str) -> LoraCatalogIt
 
 def _lookup_lora(catalog: LoraCatalogProvider, item_id: str) -> LoraCatalogItem | None:
     return catalog.get_lora(item_id)
+
+
+def _session_progress_pct(session: CatalogDownloadSession) -> float:
+    if not session.expected_bytes:
+        return 0.0
+    return min(99.0, session.downloaded_bytes / session.expected_bytes * 100)
 
 
 def _ic_lora_progress(
@@ -162,36 +178,58 @@ class LoraCatalogHandler(StateHandlerBase):
         model_downloader: ModelDownloader,
         task_runner: TaskRunner,
         config: "RuntimeConfig",
+        gpu_info: GpuInfo,
+        high_res_enabled: Callable[[], bool] = lambda: False,
     ) -> None:
-        super().__init__(state, lock, config)
+        super().__init__(state, lock, config, gpu_info=gpu_info)
+        self._high_res_enabled = high_res_enabled
         self._catalog = catalog
         self._model_downloader = model_downloader
         self._task_runner = task_runner
+        # A crash leaves the staging folder of a session. No download runs yet, so all of it is stale.
+        shutil.rmtree(resolve_catalog_staging_root(self.models_dir), ignore_errors=True)
 
     # --- listing ---
     # Catalog download.variants is always non-empty; the first variant is the default
     # checkpoint (preferred when listing "downloaded", when generation omits variant_id,
     # and when a download request omits variant_id).
-    def list_ic_loras(self) -> IcLoraListResponse:
+    def list_ic_loras(self, fresh: bool = False) -> IcLoraListResponse:
         catalog = self._catalog.get_catalog()
+        # Display on total: duration options must not drop total-fitting cells
+        # just because free is momentarily depressed; generate stays authoritative.
+        job_filter = self._local_job_filter(total_only=True)
         items: list[IcLoraListItem] = []
+        high_res = self._high_res_enabled()
         for r in catalog.ic_loras:
+            if r.id in HIGH_RES_ONLY_IC_LORAS and not high_res:
+                continue
+            if not fresh and not catalog_item_visible_for_installed_ltx(r.supported_models, self.models_dir):
+                continue
             variant_ids = downloaded_ic_lora_variant_ids(
-                self.models_dir, r.id, [(v.id, v.filename) for v in r.download.variants]
+                self.models_dir,
+                r.id,
+                [(v.id, v.filename) for v in r.download.variants],
+                r.requires_checkpoints,
+            )
+            item = with_budgeted_duration_controls(
+                with_resolved_media(r),
+                job_filter=job_filter,
             )
             items.append(
                 IcLoraListItem(
-                    ic_lora=with_resolved_media(r),
+                    ic_lora=item,
                     downloaded=bool(variant_ids),
                     downloaded_variant_ids=variant_ids,
                 )
             )
-        return IcLoraListResponse(ic_loras=items)
+        return IcLoraListResponse(ic_loras=items, budgetMode=job_filter.budget_mode)
 
-    def list_loras(self) -> LoraListResponse:
+    def list_loras(self, fresh: bool = False) -> LoraListResponse:
         catalog = self._catalog.get_catalog()
         items: list[LoraListItem] = []
         for item in catalog.loras:
+            if not fresh and not catalog_item_visible_for_installed_ltx(item.supported_models, self.models_dir):
+                continue
             variant_ids = downloaded_lora_variant_ids(
                 self.models_dir, item.id, [(v.id, v.filename) for v in item.download.variants]
             )
@@ -231,6 +269,10 @@ class LoraCatalogHandler(StateHandlerBase):
         item = kind.lookup(self._catalog, item_id)
         if item is None:
             raise HTTPError(404, kind.not_found)
+        if kind is _IC_LORA and item.id in HIGH_RES_ONLY_IC_LORAS and not self._high_res_enabled():
+            # Hidden from the list without the flag, so a download is unknown too. A create
+            # for a known recipe answers 422 HIGH_RES_NOT_ENABLED instead: the id exists there.
+            raise HTTPError(404, kind.not_found)
         variant = item.download.resolve_variant(variant_id)
         if variant is None:
             raise HTTPError(404, "UNKNOWN_DOWNLOAD_VARIANT")
@@ -238,6 +280,11 @@ class LoraCatalogHandler(StateHandlerBase):
         hf_token = self._resolve_download_token(
             requires_hf_login=item.requires_hf_login, use_hf_auth=use_hf_auth
         )
+        dest = kind.resolve_path(self.models_dir, item.id, variant.filename)
+        # An entry that reads processor models (Video Guide) fetches the missing ones after its
+        # file. A retry keeps a file that is already installed.
+        fetch_file = not dest.exists()
+        missing_cps = missing_checkpoints(self.models_dir, item.requires_checkpoints)
         with self._lock:
             if getattr(self.state, kind.session_attr) is not None:
                 raise HTTPError(409, "DOWNLOAD_ALREADY_RUNNING")
@@ -249,28 +296,40 @@ class LoraCatalogHandler(StateHandlerBase):
                     id=session_id,
                     item_id=item_id,
                     downloaded_bytes=0,
-                    expected_bytes=variant.size_bytes,
+                    expected_bytes=(variant.size_bytes if fetch_file else 0)
+                    + sum(get_model_cp_spec(cp).expected_size_bytes for cp in missing_cps),
                 ),
             )
 
-        dest = kind.resolve_path(self.models_dir, item.id, variant.filename)
+        def _progress_from(base: int) -> Callable[[int], None]:
+            return lambda n: self._update_progress(kind, session_id, base + n)
 
         def _work() -> None:
-            # Stage into a temp dir and atomically move on success, so an interrupted download
-            # never leaves a partial file at the final path (where it would report "downloaded"
-            # and get used by generation).
-            staging_dir = dest.parent / ".tmp"
+            # Stage into this session's own folder and atomically move on success, so an interrupted
+            # download never leaves a partial file at the final path (where it would report
+            # "downloaded" and get used by generation). The model download clears its own staging
+            # folder, so the two never share one.
+            staging_dir = resolve_catalog_staging_dir(self.models_dir, session_id)
             staging_dir.mkdir(parents=True, exist_ok=True)
             try:
-                staged = self._model_downloader.download_file(
-                    repo_id=item.download.repo_id,
-                    filename=variant.filename,
-                    local_dir=str(staging_dir),
-                    token=hf_token,
-                    on_progress=lambda n: self._update_progress(kind, session_id, n),
-                )
-                dest.parent.mkdir(parents=True, exist_ok=True)
-                Path(staged).replace(dest)
+                finished_bytes = 0
+                if fetch_file:
+                    staged = self._model_downloader.download_file(
+                        repo_id=variant.resolved_repo_id(item.download.repo_id),
+                        filename=variant.filename,
+                        local_dir=str(staging_dir),
+                        token=hf_token,
+                        on_progress=_progress_from(0),
+                    )
+                    dest.parent.mkdir(parents=True, exist_ok=True)
+                    Path(staged).replace(dest)
+                    finished_bytes = variant.size_bytes
+                for cp in missing_cps:
+                    stage_checkpoint(
+                        self._model_downloader, staging_dir, cp, hf_token, _progress_from(finished_bytes)
+                    )
+                    commit_staged_checkpoint(self.models_dir, staging_dir, cp)
+                    finished_bytes += get_model_cp_spec(cp).expected_size_bytes
             finally:
                 shutil.rmtree(staging_dir, ignore_errors=True)
             self._finish(kind, session_id)
@@ -308,13 +367,12 @@ class LoraCatalogHandler(StateHandlerBase):
         sid = DownloadSessionId(session_id)
         s: CatalogDownloadSession | None = getattr(self.state, kind.session_attr)
         if s is not None and s.id == sid:
-            pct = min(99.0, s.downloaded_bytes / s.expected_bytes * 100) if s.expected_bytes else 0.0
             return kind.build_progress(
                 "downloading",
                 item_id=s.item_id,
                 downloaded_bytes=s.downloaded_bytes,
                 expected_bytes=s.expected_bytes,
-                progress=pct,
+                progress=_session_progress_pct(s),
                 speed_bytes_per_sec=s.speed_bytes_per_sec,
             )
         result = self._completed(kind).get(sid)
@@ -340,3 +398,69 @@ class LoraCatalogHandler(StateHandlerBase):
 
     def get_lora_download_progress(self, session_id: str) -> LoraDownloadProgressResponse:
         return self._get_progress(_PLAIN_LORA, session_id)
+
+    def _delete_installation(
+        self,
+        kind: _CatalogKind[ProgressResponseT],
+        item_id: str,
+        variant_id: str | None = None,
+    ) -> None:
+        if self.config.force_api_generations:
+            raise HTTPError(409, "LOCAL_MODEL_DOWNLOADS_DISABLED_IN_FORCE_API_MODE")
+        item = kind.lookup(self._catalog, item_id)
+        if item is None:
+            raise HTTPError(404, kind.not_found)
+        variant = item.download.resolve_variant(variant_id)
+        if variant is None:
+            raise HTTPError(404, "UNKNOWN_DOWNLOAD_VARIANT")
+        with self._lock:
+            session: CatalogDownloadSession | None = getattr(self.state, kind.session_attr)
+            if session is not None and session.item_id == item_id:
+                raise HTTPError(409, "DOWNLOAD_ALREADY_RUNNING")
+        path = kind.resolve_path(self.models_dir, item.id, variant.filename)
+        if not path.is_file():
+            raise HTTPError(404, "LORA_NOT_INSTALLED")
+        path.unlink()
+        parent = path.parent
+        if parent.is_dir() and not any(parent.iterdir()):
+            parent.rmdir()
+
+    def delete_lora(self, lora_id: str, variant_id: str | None = None) -> None:
+        self._delete_installation(_PLAIN_LORA, lora_id, variant_id)
+
+    def delete_ic_lora(self, ic_lora_id: str, variant_id: str | None = None) -> None:
+        self._delete_installation(_IC_LORA, ic_lora_id, variant_id)
+
+    @with_state_lock
+    def get_active_lora_download(self) -> ActiveLoraDownloadResponse:
+        """The in-flight plain-LoRA download, if any, so a remounting screen can reattach.
+
+        Returns nulls when idle; otherwise the session id (to resume polling
+        ``get_lora_download_progress``) and the lora id being fetched.
+        """
+        session = self.state.lora_download_session
+        if session is None:
+            return ActiveLoraDownloadResponse(session_id=None, lora_id=None, progress=None)
+        return ActiveLoraDownloadResponse(
+            session_id=str(session.id),
+            lora_id=session.item_id,
+            progress=_session_progress_pct(session),
+        )
+
+    @with_state_lock
+    def get_active_ic_lora_download(self) -> ActiveIcLoraDownloadResponse:
+        """The in-flight IC-LoRA download, if any. Mirrors ``get_active_lora_download``.
+
+        IC-LoRA downloads keep their own state slot, so both kinds can run at once and each
+        needs its own reattach point after a remount or a renderer reload.
+        """
+        session = self.state.ic_lora_download_session
+        if session is None:
+            return ActiveIcLoraDownloadResponse(
+                session_id=None, ic_lora_id=None, progress=None
+            )
+        return ActiveIcLoraDownloadResponse(
+            session_id=str(session.id),
+            ic_lora_id=session.item_id,
+            progress=_session_progress_pct(session),
+        )

@@ -108,7 +108,7 @@ async def test_generate_forwards_settings_with_backend_field_names(backend):
         resolution="1080p",
         aspect_ratio="21:9",
         duration_seconds=10,
-        fps=30,
+        fps=25,
         seed=42,
     )
     await asyncio.wait_for(server._active.task, timeout=10)
@@ -117,7 +117,7 @@ async def test_generate_forwards_settings_with_backend_field_names(backend):
     assert sent["aspectRatio"] == "21:9"
     assert sent["resolution"] == "1080p"
     assert sent["duration"] == 10
-    assert sent["fps"] == 30
+    assert sent["fps"] == 25
     assert sent["seed"] == 42
     # Absent optionals must stay absent rather than being sent as null.
     assert "imagePath" not in sent and "audioPath" not in sent

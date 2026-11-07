@@ -19,7 +19,6 @@ from services.ltx_pipeline_common import (
     auto_tiling_config,
     build_model_paths,
     encode_video_output,
-    offload_mode_for_prefetch_count,
     video_chunks_number,
 )
 from services.services_utils import device_supports_fp8
@@ -28,6 +27,8 @@ from services.services_utils import AudioOrNone, PipelineTilingType, TilingConfi
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
+
+    from ltx_pipelines.utils.types import OffloadMode
 
 
 class LTXQualityVideoPipeline:
@@ -44,6 +45,7 @@ class LTXQualityVideoPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -55,6 +57,7 @@ class LTXQualityVideoPipeline:
             upsampler_path=upsampler_path,
             device=device,
             streaming_prefetch_count=streaming_prefetch_count,
+            offload_mode=offload_mode,
             loras=loras or [],
             video_vae_path=video_vae_path,
             audio_vae_path=audio_vae_path,
@@ -71,6 +74,7 @@ class LTXQualityVideoPipeline:
         streaming_prefetch_count: int | None,
         loras: list[tuple[str, float]] | None = None,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
@@ -121,7 +125,7 @@ class LTXQualityVideoPipeline:
             loras=lora_entries,
             device=device,
             quantization=build_fp8_cast_policy(checkpoint_path) if device_supports_fp8(device) else None,
-            offload_mode=offload_mode_for_prefetch_count(streaming_prefetch_count, device),
+            offload_mode=offload_mode,
         )
 
     def _run_inference(
@@ -147,7 +151,7 @@ class LTXQualityVideoPipeline:
             else num_frames
         )
 
-        video, audio, resolved_frames, resolved_tiling = self.pipeline(
+        result = self.pipeline(
             prompt=prompt,
             negative_prompt=negative_prompt,
             seed=seed,
@@ -161,7 +165,7 @@ class LTXQualityVideoPipeline:
             num_frames=pipeline_num_frames,
             tiling_config=tiling_config,
         )
-        return video, audio, resolved_frames, resolved_tiling
+        return result.video, result.audio, result.num_frames, result.tiling_config
 
     @torch.inference_mode()
     def generate(
@@ -176,8 +180,23 @@ class LTXQualityVideoPipeline:
         output_path: str,
         *,
         guide_all_images: bool = False,
+        skip_stage_2: bool = False,
+        chunk_pixel_frames: int | None = None,
         negative_prompt: str | None = None,
     ) -> None:
+        # Both are distilled-pipeline mechanics: 270p/360p return the first pass of a
+        # parent canvas, and 1440p/4K run in overlapping windows. Neither exists on the
+        # two-stage sampler, and running the request without them would deliver a
+        # different frame size or a whole-clip pass the budget never priced.
+        if skip_stage_2:
+            raise ValueError(
+                "270p and 360p are distilled-only. Pick 540p or above for the non-distilled model."
+            )
+        if chunk_pixel_frames is not None:
+            raise ValueError(
+                "Windowed generation (1440p and 4K) is distilled-only. Pick 1080p or below "
+                "for the non-distilled model."
+            )
         video, audio, resolved_frames, resolved_tiling = self._run_inference(
             prompt=prompt,
             negative_prompt=negative_prompt or "",

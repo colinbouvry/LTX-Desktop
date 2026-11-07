@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
-from types import SimpleNamespace
-
 import pytest
 import torch
+from ltx_core.model.video_vae import DimensionSizeConfig, TileSizeConfig
+from ltx_core.tiling import _validate_overlap
 
 from services.patches import diffusion_stage_cache as dsc
 from services.patches import diffvae_decode_vram as patch
+
+
+def _tiles(*, frames: int, height: int, width: int, overlap_t: int = 40, overlap_hw: int = 160) -> TileSizeConfig:
+    return TileSizeConfig(
+        frames=DimensionSizeConfig(tile_size=frames, overlap=overlap_t if frames else 0),
+        height=DimensionSizeConfig(tile_size=height, overlap=overlap_hw if height else 0),
+        width=DimensionSizeConfig(tile_size=width, overlap=overlap_hw if width else 0),
+    )
 
 
 class _FakeModel:
@@ -29,6 +37,15 @@ class _FakeDecoder:
     @property
     def checkpoint_path(self) -> str:
         return self._checkpoint_path
+
+
+_CARD_BYTES = 32 * 1024**3
+_HEADROOM_BYTES = int(patch._DECODE_HEADROOM_FRACTION * _CARD_BYTES)
+
+
+@pytest.fixture(autouse=True)
+def _card_total(monkeypatch) -> None:
+    monkeypatch.setattr(patch, "_device_total_bytes", lambda _device: _CARD_BYTES)
 
 
 @pytest.fixture(autouse=True)
@@ -80,17 +97,13 @@ def test_pixel_shape_from_5s_latent_is_not_stage4_scale() -> None:
 
 def test_cuda_diffvae_reresolves_tiling_after_evict(monkeypatch) -> None:
     captured: dict[str, object] = {}
-    sentinel = SimpleNamespace(
-        frames=SimpleNamespace(tile_size=80),
-        height=SimpleNamespace(tile_size=576),
-        width=SimpleNamespace(tile_size=608),
-    )
+    recommended = _tiles(frames=80, height=576, width=608)
     latent = torch.zeros(1, 4, 61, 18, 32)
 
     def _recommend(checkpoint: str, **kwargs: object) -> object:
         captured["checkpoint"] = checkpoint
         captured["kwargs"] = kwargs
-        return sentinel
+        return recommended
 
     monkeypatch.setattr(patch, "is_diffusion_video_vae", lambda _path: True)
     monkeypatch.setattr(patch, "cuda_activation_budget_bytes", lambda _device: 6 * 1024**3)
@@ -102,51 +115,29 @@ def test_cuda_diffvae_reresolves_tiling_after_evict(monkeypatch) -> None:
     args, kwargs = patch._patched_video_decoder_call(decoder, latent, old_tiling)
 
     assert args[0] is latent
-    assert args[1] is sentinel
+    tiling = args[1]
+    assert tiling.frames.tile_size == 80
+    assert tiling.height.tile_size == 0
+    assert tiling.width.tile_size == 608
     assert kwargs == {}
     assert captured["checkpoint"] == decoder.checkpoint_path
     rec = captured["kwargs"]
     assert rec["height"] == 576
     assert rec["width"] == 1024
     assert rec["num_frames"] == 481
-    assert rec["free_bytes"] == 6 * 1024**3
+    assert rec["free_bytes"] == 6 * 1024**3 - _HEADROOM_BYTES
     assert rec["device"] == decoder._device
 
 
-_VOLUME_540P_5S = 1024 * 576 * 121
-_VOLUME_1080P_10S = 1920 * 1088 * 297
-
-
-def test_cuda_tile_budget_caps_optimistic_mem_get_info() -> None:
-    # An optimistic post-evict mem_get_info (~29.5 GiB) must not reach the planner, or
-    # it picks a near-full-frame tile and the first NA slab hangs.
-    budget = patch._cuda_tile_budget_bytes(int(29.5 * 1024**3), _VOLUME_540P_5S)
-    assert patch._CUDA_DIFFVAE_TILE_BUDGET_CAP_BYTES <= budget < int(9 * 1024**3)
-    # A measurement already under the cap passes through untouched.
-    assert patch._cuda_tile_budget_bytes(6 * 1024**3, _VOLUME_540P_5S) == 6 * 1024**3
-
-
-def test_cuda_tile_budget_grows_with_resident_stage4_cost() -> None:
-    """Stage-4 features are subtracted from the budget before any tile is considered.
-
-    They scale with pixel volume (~4.9 GiB at 1080p/10s), so a flat cap left ~1.1 GiB
-    and decode failed outright. The cap must absorb that cost to keep tile room.
-    """
-    measured = int(29.5 * 1024**3)
-    small = patch._cuda_tile_budget_bytes(measured, _VOLUME_540P_5S)
-    large = patch._cuda_tile_budget_bytes(measured, _VOLUME_1080P_10S)
-    assert large - small > int(4 * 1024**3)
-    assert large <= measured
-
-
-def test_cuda_diffvae_caps_29gib_budget_before_recommend(monkeypatch) -> None:
+def test_cuda_diffvae_forwards_29gib_budget_minus_headroom_to_recommend(monkeypatch) -> None:
     captured: dict[str, object] = {}
+    measured = int(29.5 * 1024**3)
     monkeypatch.setattr(patch, "is_diffusion_video_vae", lambda _path: True)
-    monkeypatch.setattr(patch, "cuda_activation_budget_bytes", lambda _device: int(29.5 * 1024**3))
+    monkeypatch.setattr(patch, "cuda_activation_budget_bytes", lambda _device: measured)
     monkeypatch.setattr(
         patch,
         "tiling_config_for_vae",
-        lambda _checkpoint, **kwargs: captured.update(kwargs) or object(),
+        lambda _checkpoint, **kwargs: captured.update(kwargs) or _tiles(frames=80, height=576, width=608),
     )
     monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda *_args, **_kwargs: "ok")
 
@@ -155,14 +146,191 @@ def test_cuda_diffvae_caps_29gib_budget_before_recommend(monkeypatch) -> None:
         torch.zeros(1, 128, 61, 18, 32),
         object(),
     )
-    # 540p x 481 frames: capped well below the optimistic 29.5 GiB, but above the flat
-    # cap by the resident stage-4 cost this workload carries.
-    free_bytes = captured["free_bytes"]
-    assert isinstance(free_bytes, int)
-    assert patch._CUDA_DIFFVAE_TILE_BUDGET_CAP_BYTES < free_bytes < int(12 * 1024**3)
+    assert captured["free_bytes"] == measured - _HEADROOM_BYTES
     assert captured["width"] == 1024
     assert captured["height"] == 576
     assert captured["num_frames"] == 481
+
+
+@pytest.mark.parametrize(
+    ("env", "expect_headroom_plan", "expected_gib"),
+    [(None, True, 0.0), ("24", False, 24.0), ("40", False, 27.1), ("bogus", True, 0.0), ("0", True, 0.0)],
+)
+def test_cuda_diffvae_decode_budget_cap_env(
+    monkeypatch, env: str | None, expect_headroom_plan: bool, expected_gib: float
+) -> None:
+    captured: dict[str, object] = {}
+    measured = int(27.1 * 1024**3)
+    expected = measured - _HEADROOM_BYTES if expect_headroom_plan else int(expected_gib * 1024**3)
+    if env is None:
+        monkeypatch.delenv(patch._DECODE_BUDGET_CAP_ENV, raising=False)
+    else:
+        monkeypatch.setenv(patch._DECODE_BUDGET_CAP_ENV, env)
+    monkeypatch.setattr(patch, "is_diffusion_video_vae", lambda _path: True)
+    monkeypatch.setattr(patch, "cuda_activation_budget_bytes", lambda _device: measured)
+    monkeypatch.setattr(
+        patch,
+        "tiling_config_for_vae",
+        lambda _checkpoint, **kwargs: captured.update(kwargs) or _tiles(frames=80, height=448, width=512),
+    )
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda *_args, **_kwargs: "ok")
+
+    patch._patched_video_decoder_call(
+        _FakeDecoder(torch.device("cuda")),
+        torch.zeros(1, 128, 13, 66, 120),
+        object(),
+    )
+    assert captured["free_bytes"] == expected
+
+
+def test_decode_dumps_latent_for_replay_when_dir_is_set(monkeypatch, tmp_path) -> None:
+    monkeypatch.setenv(patch._DUMP_LATENT_DIR_ENV, str(tmp_path / "dumps"))
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda *_args, **_kwargs: "ok")
+    latent = torch.randn(1, 128, 3, 4, 5)
+    tiling = _tiles(frames=80, height=448, width=512)
+
+    patch._patched_video_decoder_call(_FakeDecoder(torch.device("cpu")), latent, tiling)
+
+    (dump_path,) = (tmp_path / "dumps").glob("diffvae_latent_*_1x128x3x4x5.pt")
+    dump = torch.load(dump_path, map_location="cpu", weights_only=True)
+    assert torch.equal(dump["latent"], latent)
+    assert dump["checkpoint_path"] == "ltx-2.5-video-vae-bf16.safetensors"
+    assert dump["tiling"] == {
+        "frames": {"tile_size": 80, "overlap": 40},
+        "height": {"tile_size": 448, "overlap": 160},
+        "width": {"tile_size": 512, "overlap": 160},
+    }
+
+
+def test_decode_does_not_dump_latent_by_default(monkeypatch, tmp_path) -> None:
+    monkeypatch.delenv(patch._DUMP_LATENT_DIR_ENV, raising=False)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda *_args, **_kwargs: "ok")
+
+    patch._patched_video_decoder_call(_FakeDecoder(torch.device("cpu")), torch.zeros(1, 128, 3, 4, 5), object())
+
+    assert list(tmp_path.rglob("diffvae_latent_*.pt")) == []
+
+
+def test_latent_dump_failure_does_not_fail_the_decode(monkeypatch, tmp_path) -> None:
+    blocker = tmp_path / "not-a-dir"
+    blocker.write_text("x")
+    monkeypatch.setenv(patch._DUMP_LATENT_DIR_ENV, str(blocker / "sub"))
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda *_args, **_kwargs: "ok")
+
+    result = patch._patched_video_decoder_call(
+        _FakeDecoder(torch.device("cpu")), torch.zeros(1, 128, 3, 4, 5), object()
+    )
+
+    assert result == "ok"
+
+
+def test_clamp_splits_full_frame_540p_20s() -> None:
+    clamped = patch._clamp_diffvae_tiles(_tiles(frames=481, height=576, width=1024), 576, 1024, 481)
+    assert clamped.width.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert clamped.frames.tile_size <= patch._MAX_DIFFVAE_TILE_FRAMES
+    assert clamped.height.tile_size <= 576
+
+
+def test_clamp_splits_full_frame_1080p_10s() -> None:
+    clamped = patch._clamp_diffvae_tiles(
+        _tiles(frames=241, height=1088, width=1920), 1088, 1920, 241
+    )
+    assert clamped.width.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert clamped.height.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert clamped.frames.tile_size <= patch._MAX_DIFFVAE_TILE_FRAMES
+
+
+def test_clamp_untiled_axis_is_forced_split() -> None:
+    clamped = patch._clamp_diffvae_tiles(_tiles(frames=0, height=0, width=0), 576, 1024, 481)
+    assert clamped.frames.tile_size == patch._MAX_DIFFVAE_TILE_FRAMES
+    assert clamped.width.tile_size == patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert clamped.height == DimensionSizeConfig()
+    assert clamped.frames.overlap == patch._DEFAULT_DIFFVAE_FRAME_OVERLAP
+    assert clamped.width.overlap == patch._DEFAULT_DIFFVAE_SPATIAL_OVERLAP
+
+
+@pytest.mark.parametrize(
+    ("frames", "height", "width"),
+    [
+        (9, 256, 512),
+        (33, 256, 512),
+        (41, 256, 512),  # IC-LoRA output: snapping 41 down to 40 must not tile it
+        (49, 544, 960),
+        (81, 576, 1024),
+        (121, 544, 960),
+        (481, 576, 1024),
+        (241, 1088, 1920),
+    ],
+)
+@pytest.mark.parametrize("upstream_frames", [0, 48, 80, 481])
+def test_clamp_output_passes_upstream_overlap_floors(
+    frames: int, height: int, width: int, upstream_frames: int
+) -> None:
+    """ltx_core 1.4.0 rejects any axis with tile_size > 0 whose overlap is below the floor."""
+    upstream_tile = upstream_frames if upstream_frames < frames else 0
+    upstream = _tiles(frames=upstream_tile, height=0, width=0)
+    clamped = patch._clamp_diffvae_tiles(upstream, height, width, frames)
+    _validate_overlap(
+        clamped,
+        min_overlap_frames=patch._DEFAULT_DIFFVAE_FRAME_OVERLAP,
+        min_overlap_pixels=patch._DEFAULT_DIFFVAE_SPATIAL_OVERLAP,
+    )
+
+
+@pytest.mark.parametrize("frames", [9, 33, 41, 49, 65, 73, 80])
+def test_clamp_leaves_short_clips_untiled(frames: int) -> None:
+    clamped = patch._clamp_diffvae_tiles(_tiles(frames=0, height=0, width=0), 256, 512, frames)
+    assert clamped == TileSizeConfig(
+        frames=DimensionSizeConfig(), height=DimensionSizeConfig(), width=DimensionSizeConfig()
+    )
+
+
+def test_clamp_keeps_smaller_upstream_tiles_when_they_force_a_split() -> None:
+    clamped = patch._clamp_diffvae_tiles(_tiles(frames=48, height=0, width=0), 256, 512, 121)
+    assert clamped.frames == DimensionSizeConfig(tile_size=48, overlap=40)
+
+
+def test_cuda_diffvae_clamps_full_frame_recommend_for_540p(monkeypatch) -> None:
+    monkeypatch.setattr(patch, "is_diffusion_video_vae", lambda _path: True)
+    monkeypatch.setattr(patch, "cuda_activation_budget_bytes", lambda _device: int(29.5 * 1024**3))
+    monkeypatch.setattr(
+        patch,
+        "tiling_config_for_vae",
+        lambda _checkpoint, **_kwargs: _tiles(frames=481, height=576, width=1024),
+    )
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda _self, *args, **kwargs: (args, kwargs))
+
+    args, _kwargs = patch._patched_video_decoder_call(
+        _FakeDecoder(torch.device("cuda")),
+        torch.zeros(1, 128, 61, 18, 32),
+        object(),
+    )
+    tiling = args[1]
+    assert tiling.width.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert tiling.frames.tile_size <= patch._MAX_DIFFVAE_TILE_FRAMES
+
+
+def test_cuda_diffvae_clamps_full_frame_recommend_for_1080p_10s(monkeypatch) -> None:
+    monkeypatch.setattr(patch, "is_diffusion_video_vae", lambda _path: True)
+    monkeypatch.setattr(patch, "cuda_activation_budget_bytes", lambda _device: int(29.5 * 1024**3))
+    monkeypatch.setattr(
+        patch,
+        "tiling_config_for_vae",
+        lambda _checkpoint, **_kwargs: _tiles(frames=241, height=1088, width=1920),
+    )
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda _self, *args, **kwargs: (args, kwargs))
+
+    # 10s 1080p: 1920×1088×241 → latent 60×34×31
+    args, _kwargs = patch._patched_video_decoder_call(
+        _FakeDecoder(torch.device("cuda")),
+        torch.zeros(1, 128, 31, 34, 60),
+        object(),
+    )
+    tiling = args[1]
+    assert tiling.width.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert tiling.height.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert tiling.frames.tile_size <= patch._MAX_DIFFVAE_TILE_FRAMES
 
 
 def test_non_cuda_decoder_keeps_pipeline_tiling(monkeypatch) -> None:
@@ -172,6 +340,22 @@ def test_non_cuda_decoder_keeps_pipeline_tiling(monkeypatch) -> None:
     old_tiling = object()
     args, _kwargs = patch._patched_video_decoder_call(_FakeDecoder(torch.device("cpu")), latent, old_tiling)
     assert args[1] is old_tiling
+
+
+def test_mps_diffvae_clamps_untiled_1080p_10s(monkeypatch) -> None:
+    monkeypatch.setattr(patch, "is_diffusion_video_vae", lambda _path: True)
+    monkeypatch.setattr(patch, "tiling_config_for_vae", lambda *_args, **_kwargs: pytest.fail("should not re-resolve"))
+    monkeypatch.setattr(patch, "_orig_video_decoder_call", lambda _self, *args, **kwargs: (args, kwargs))
+    # 10s 1080p: 1920×1088×241 → latent 60×34×31
+    args, _kwargs = patch._patched_video_decoder_call(
+        _FakeDecoder(torch.device("mps")),
+        torch.zeros(1, 128, 31, 34, 60),
+        _tiles(frames=0, height=0, width=0),
+    )
+    tiling = args[1]
+    assert tiling.width.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert tiling.height.tile_size <= patch._MAX_DIFFVAE_TILE_SPATIAL
+    assert tiling.frames.tile_size <= patch._MAX_DIFFVAE_TILE_FRAMES
 
 
 def test_conv_vae_keeps_pipeline_tiling(monkeypatch) -> None:

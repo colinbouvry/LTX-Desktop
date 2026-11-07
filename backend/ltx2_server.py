@@ -1,5 +1,6 @@
 """FastAPI composition root for the LTX backend server."""
 import faulthandler
+import dataclasses
 import os
 import sys
 
@@ -57,25 +58,22 @@ _mps_prebuilt_ext.setup_prebuilt_mps_extension()
 
 # LLM: bumping ltx-core / ltx-pipelines (backend/pyproject.toml) MUST re-verify every
 # import below (and mps_sdpa_torch later in this file). These monkey-patch private
-# ltx-core / ltx-pipelines / safetensors symbols. For each module: confirm the
-# upstream symbol still exists, the replacement still matches the contract, drop it
-# if upstream now includes the fix (see that file's "Remove once ..." docstring),
-# and run tests/test_<patch>.py.
-import services.patches.record_stream_fix as _record_stream_fix  # pyright: ignore[reportUnusedImport]  # Remove once ltx-core includes the fix
-del _record_stream_fix
+# ltx-core / ltx-pipelines / safetensors symbols. Delete-first: drop a patch if
+# upstream now includes the fix (see that file's "Remove once ..." docstring).
+# Do not reorder this block relative to mps_prebuilt_ext / MPS_SDPA_SKIP_CALIBRATION.
 import services.patches.safetensors_loader_fix as _safetensors_loader_fix  # pyright: ignore[reportUnusedImport]  # Remove once safetensors/PyTorch fix the mmap issue
 del _safetensors_loader_fix
+import services.patches.disk_streaming_pread as _disk_streaming_pread  # Remove once ltx-core DiskTensorReader passes backend=pread on Darwin. No-op off Darwin.
+_disk_streaming_pread.install()
+import services.patches.linux_disk_streaming_backend as _linux_disk_streaming_backend  # Remove once safetensors maps read-only (LTX-Desktop#163). No-op off Linux.
+_linux_disk_streaming_backend.install()
 import services.patches.safetensors_metadata_fix as _safetensors_metadata_fix  # pyright: ignore[reportUnusedImport]  # Remove once safetensors supports read-only mmap
 del _safetensors_metadata_fix
 import services.patches.pinned_pool_fix as _pinned_pool_fix  # pyright: ignore[reportUnusedImport]  # Remove once ltx-core alloc_buffer does not report pinned-host failure as CUDA VRAM OOM (LTX-Desktop#141)
 del _pinned_pool_fix
-import services.patches.ic_lora_stage2_lora as _ic_lora_stage2_lora  # pyright: ignore[reportUnusedImport]  # EXPERIMENTAL: remove once upstream ships PR #494 (use_lora_in_stage_2)
-del _ic_lora_stage2_lora
 import services.patches.diffusion_stage_cache as _diffusion_stage_cache  # pyright: ignore[reportUnusedImport]  # EXPERIMENTAL: remove once DiffusionStage caches/reuses identical builds upstream
 del _diffusion_stage_cache
-import services.patches.diffvae_mps_tiling_budget as _diffvae_mps_tiling_budget  # pyright: ignore[reportUnusedImport]  # Remove once ltx-pipelines queries MPS/unified free memory
-del _diffvae_mps_tiling_budget
-import services.patches.diffvae_decode_vram as _diffvae_decode_vram  # pyright: ignore[reportUnusedImport]  # Remove once ltx-pipelines offloads the transformer before DiffVAE decode
+import services.patches.diffvae_decode_vram as _diffvae_decode_vram  # pyright: ignore[reportUnusedImport]  # Remove once upstream decode tiling is confirmed sufficient (E1)
 del _diffvae_decode_vram
 import services.patches.natten_libnatten_gate as _natten_libnatten_gate  # pyright: ignore[reportUnusedImport]  # Remove once ltx-core natten_available checks HAS_LIBNATTEN
 del _natten_libnatten_gate
@@ -112,6 +110,11 @@ logger = logging.getLogger(__name__)
 # Now that logging is configured, report which mps-sdpa attention backend is live
 # (the setup call at import time logs too early to be captured). No-op off Darwin.
 _mps_prebuilt_ext.log_mps_backend_status()
+# install() ran before basicConfig, so its status log would have been dropped.
+_disk_streaming_pread.log_status()
+del _disk_streaming_pread
+_linux_disk_streaming_backend.log_status()
+del _linux_disk_streaming_backend
 
 # ============================================================
 # SageAttention Integration
@@ -240,37 +243,32 @@ DEFAULT_APP_SETTINGS = AppSettings()
 
 from app_factory import DEFAULT_ALLOWED_ORIGINS, create_app
 from state import RuntimeConfig, build_initial_state
-from runtime_config.runtime_policy import LocalGenerationMode, decide_local_generation_mode
+from runtime_config.accelerator import accelerator_supports_fp8
+from runtime_config.local_runtime import LocalRuntime, resolve_local_runtime
+from runtime_config.macos_version import detect_macos_major
+from runtime_config.runtime_policy import LocalGenerationMode
 from server_utils.model_layout_migration import migrate_legacy_models_layout
 from services.gpu_info.gpu_info_impl import GpuInfoImpl, platform_label
+from services.storage_info.storage_info_impl import StorageInfoImpl
 
 migrate_legacy_models_layout(APP_DATA_DIR)
 
 LTX_API_BASE_URL = "https://api.ltx.video"
 
 
-def _resolve_local_generations_mode() -> LocalGenerationMode:
-    from runtime_config.accelerator import accelerator_backend
-
+def _resolve_startup_local_runtime() -> LocalRuntime:
     gpu_info = GpuInfoImpl()
     system = platform.system()
-    cuda_available = gpu_info.get_cuda_available()
-    mps_available = gpu_info.get_mps_available()
-    vram_gb = gpu_info.get_vram_total_gb()
-    fp8_capable = accelerator_backend() == "cuda"
-    # On Darwin there's no discrete VRAM (unified memory), so gate on *available* RAM,
-    # not total — total overstates real headroom once the OS/Electron/app are running.
-    # See GpuInfoImpl.get_available_ram_gb.
-    available_ram_gb = gpu_info.get_available_ram_gb() if system == "Darwin" else None
-
-    # Server-owned source of truth for mode selection.
-    mode = decide_local_generation_mode(
+    fp8_capable = accelerator_supports_fp8()
+    macos_major = detect_macos_major()
+    if system == "Darwin" and macos_major is None:
+        logger.warning("Could not read the macOS version. The macOS minimum for local generation is not enforced.")
+    runtime = resolve_local_runtime(
+        gpu_info,
         system=system,
-        cuda_available=cuda_available,
-        vram_gb=vram_gb,
-        mps_available=mps_available,
-        ram_gb=available_ram_gb,
         fp8_capable=fp8_capable,
+        storage_info=StorageInfoImpl(APP_DATA_DIR),
+        macos_major=macos_major,
     )
     # Escape hatch for the VRAM-derived tier. The >=31GB threshold puts a 32GB card in
     # full-resident, where the ~23GB fp8 transformer leaves under ~9GB for activations --
@@ -283,29 +281,52 @@ def _resolve_local_generations_mode() -> LocalGenerationMode:
         valid_modes = get_args(LocalGenerationMode)
         if mode_override in valid_modes:
             logger.info(
-                "Runtime policy OVERRIDE via LTX_LOCAL_MODE: %s -> %s", mode, mode_override
+                "Runtime policy OVERRIDE via LTX_LOCAL_MODE: %s -> %s", runtime.mode, mode_override
             )
-            mode = cast(LocalGenerationMode, mode_override)
+            runtime = dataclasses.replace(runtime, mode=cast(LocalGenerationMode, mode_override))
         else:
             logger.warning(
                 "Ignoring LTX_LOCAL_MODE=%r; expected one of %s", mode_override, valid_modes
             )
 
     logger.info(
-        "Runtime policy local_generations_mode=%s (system=%s cuda_available=%s mps_available=%s "
-        "vram_gb=%s available_ram_gb=%s fp8_capable=%s)",
-        mode,
+        "Runtime policy local_generations_mode=%s (system=%s macos_major=%s cuda_available=%s mps_available=%s "
+        "vram_gb=%s available_ram_gb=%s fp8_capable=%s checkpoint_drive=%s)",
+        runtime.mode,
         system,
-        cuda_available,
-        mps_available,
-        vram_gb,
-        available_ram_gb,
+        macos_major,
+        gpu_info.get_cuda_available(),
+        gpu_info.get_mps_available(),
+        runtime.vram_gb,
+        runtime.available_ram_gb,
         fp8_capable,
+        runtime.checkpoint_drive_type,
     )
+    return runtime
+
+
+_LOCAL_RUNTIME = _resolve_startup_local_runtime()
+LOCAL_GENERATIONS_MODE = _LOCAL_RUNTIME.mode
+
+
+def _effective_local_generations_mode(mode: LocalGenerationMode) -> LocalGenerationMode:
+    """Dev-only: unlock Explore model specs when RAM check failed at launch."""
+    if (
+        os.environ.get("LTX_DEV_MODE") == "1"
+        and os.environ.get("LTX_DEV_FORCE_LOCAL_VIABLE") == "1"
+        and mode == "unsupported"
+    ):
+        logger.warning(
+            "Dev override LTX_DEV_FORCE_LOCAL_VIABLE: using streaming_models_loading "
+            "(detected mode was unsupported)"
+        )
+        return "streaming_models_loading"
     return mode
 
 
-LOCAL_GENERATIONS_MODE = _resolve_local_generations_mode()
+_EFFECTIVE_LOCAL_GENERATIONS_MODE = _effective_local_generations_mode(
+    LOCAL_GENERATIONS_MODE
+)
 
 CAMERA_MOTION_PROMPTS = {
     "none": "",
@@ -330,7 +351,6 @@ runtime_config = RuntimeConfig(
     outputs_dir=OUTPUTS_DIR,
     settings_file=SETTINGS_FILE,
     ltx_api_base_url=LTX_API_BASE_URL,
-    local_generations_mode=LOCAL_GENERATIONS_MODE,
     use_sage_attention=use_sage_attention,
     camera_motion_prompts=CAMERA_MOTION_PROMPTS,
     default_negative_prompt=DEFAULT_NEGATIVE_PROMPT,
@@ -339,6 +359,9 @@ runtime_config = RuntimeConfig(
     backend_port=int(os.environ.get("LTX_PORT", "") or PORT),
     lora_catalog_source=str(Path(__file__).parent / "runtime_config" / "lora_catalog.json"),
     lora_catalog_fallback_path=str(Path(__file__).parent / "runtime_config" / "lora_catalog.json"),
+    **_LOCAL_RUNTIME.runtime_config_kwargs(
+        local_generations_mode=_EFFECTIVE_LOCAL_GENERATIONS_MODE
+    ),
 )
 
 handler = build_initial_state(runtime_config, DEFAULT_APP_SETTINGS)
@@ -375,9 +398,11 @@ def log_hardware_info() -> None:
     logger.info(f"Device: {DEVICE}  |  Dtype: {DTYPE}")
     gpu_line = f"GPU: {gpu_info['name']}  |  VRAM: {vram_gb} GB"
     # On Apple Silicon there's no discrete VRAM — the figure above is total unified
-    # memory. Local generation is gated on *available* RAM at startup, so surface it.
+    # memory, which is also the local-generation eligibility check.
     if gpu.get_mps_available():
+        total = gpu.get_vram_total_gb()
         avail = gpu.get_available_ram_gb()
+        gpu_line += f"  |  Total RAM: {total if total is not None else '?'} GB"
         gpu_line += f"  |  Available RAM: {avail if avail is not None else '?'} GB"
         logger.info(
             "LTX 2.5 decode uses eager SDPA on Mac (no Triton; slower than Linux/Windows)."

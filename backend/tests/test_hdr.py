@@ -87,7 +87,7 @@ class TestHdrConvert:
     ):
         import runtime_config.model_download_specs as specs
 
-        monkeypatch.setattr(specs, "resolve_ic_lora_capable_ltx_model_id", lambda _: None)
+        monkeypatch.setattr(specs, "resolve_hdr_base_ltx_model_id", lambda _: None)
 
         response = client.post("/api/hdr/convert", json={"video_path": str(_source_video(tmp_path))})
 

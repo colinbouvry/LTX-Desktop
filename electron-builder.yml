@@ -2,6 +2,11 @@ appId: com.lightricks.ltx-desktop
 productName: LTX Desktop
 copyright: Copyright © 2026 Lightricks
 
+protocols:
+  name: LTX Desktop
+  schemes:
+    - ltxdesktop
+
 directories:
   output: release
   buildResources: resources
@@ -25,10 +30,15 @@ asarUnpack:
 afterPack: scripts/copy-koffi-native.cjs
 
 extraResources:
+  - from: resources/explore-assets
+    to: explore-assets
+  - from: dist-remote
+    to: dist-remote
   - from: backend
     to: backend
     filter:
       - "**/*.py"
+      - "**/*.sql"
       - pyproject.toml
       - runtime_config/lora_catalog.json
       - "!**/__pycache__/**"
@@ -37,6 +47,15 @@ extraResources:
       - "!outputs/**"
       - "!models/**"
       - "!tests/**"
+  # The backend reads these files at import time (services/features/ic_lora_recipes.py,
+  # services/features/video/motion_path.py, runtime_config/ic_lora_local_envelope.py).
+  # Name each file. Do not use a glob.
+  - from: shared
+    to: shared
+    filter:
+      - ic-lora-input-cap.json
+      - motion-path.json
+      - ic-lora-stage-2-upscale.json
   - from: python-deps-hash.txt
     to: python-deps-hash.txt
 
@@ -66,6 +85,11 @@ nsis:
   shortcutName: LTX Desktop
 
 mac:
+  # Bundled numpy, scipy, and av wheels are built for macOS 14. On macOS 13 the
+  # backend dies at import with a dyld error. This sets LSMinimumSystemVersion so
+  # macOS 13 shows a clear OS message at launch. Local generation needs macOS 26
+  # (see DARWIN_MIN_MACOS_MAJOR in backend/runtime_config/runtime_policy.py).
+  minimumSystemVersion: "14.0"
   hardenedRuntime: true
   entitlements: resources/entitlements.mac.plist
   entitlementsInherit: resources/entitlements.mac.plist
@@ -99,6 +123,8 @@ mac:
   icon: resources/icon.icns
   category: public.app-category.video
   artifactName: ${productName}-${arch}.${ext}
+  extendInfo:
+    NSMicrophoneUsageDescription: LTX Desktop needs the microphone to record audio for Audio to Video.
 
 dmg:
   contents:
@@ -126,6 +152,7 @@ deb:
     - libxtst6
     - xdg-utils
     - libatspi2.0-0
+    - libvulkan1
     - libuuid1
     - libsecret-1-0
 

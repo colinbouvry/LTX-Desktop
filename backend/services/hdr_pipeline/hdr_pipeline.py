@@ -5,6 +5,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING, Protocol
 
 if TYPE_CHECKING:
+    from ltx_pipelines.utils.types import OffloadMode
     import torch
 
 
@@ -17,6 +18,7 @@ class HdrPipeline(Protocol):
         device: "torch.device",
         streaming_prefetch_count: int | None,
         *,
+        offload_mode: "OffloadMode",
         hdr_lora_path: str,
         scene_embeddings_path: str,
         video_vae_path: str | None = None,

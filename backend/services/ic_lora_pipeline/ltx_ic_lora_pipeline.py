@@ -6,22 +6,37 @@ import json
 import logging
 import re
 import struct
-from collections.abc import Iterator
+import time
+from dataclasses import replace
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 import numpy as np
+import psutil
 import torch
 from numpy.typing import NDArray
 
 from api_types import ImageConditioningInput
+from runtime_config.ic_lora_chunking import ic_lora_carry_frames
+from runtime_config.ic_lora_tiling import IC_LORA_TILE_OVERLAP, IcLoraTiling
+from services.ic_lora_pipeline.ic_lora_inference import (
+    InferenceResult,
+    PipelineKwargs,
+    encode_result,
+    plan_chunks,
+)
 from services.ltx_pipeline_common import (
     auto_tiling_config,
     build_model_paths,
-    encode_video_output,
-    offload_mode_for_prefetch_count,
-    video_chunks_number,
+    is_decode_tile_shortage,
+    resolve_cuda_decode_tiling_retry,
+    resolve_tiling_config,
 )
-from services.services_utils import AudioOrNone, PipelineTilingType, TilingConfigType, device_supports_fp8
+from services.services_utils import PipelineTilingType, TilingConfigType, device_supports_fp8
+
+if TYPE_CHECKING:
+    from ltx_pipelines.chunks import ChunkConfig
+    from ltx_pipelines.utils.types import OffloadMode
 
 logger = logging.getLogger(__name__)
 
@@ -37,9 +52,12 @@ class LTXIcLoraPipeline:
         streaming_prefetch_count: int | None,
         lora_strength: float = 1.0,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
+        stage_2_ic_lora: bool = False,
+        tiling: IcLoraTiling | None = None,
     ) -> "LTXIcLoraPipeline":
         return LTXIcLoraPipeline(
             checkpoint_path=checkpoint_path,
@@ -49,9 +67,12 @@ class LTXIcLoraPipeline:
             device=device,
             streaming_prefetch_count=streaming_prefetch_count,
             lora_strength=lora_strength,
+            offload_mode=offload_mode,
             video_vae_path=video_vae_path,
             audio_vae_path=audio_vae_path,
             duration_head_path=duration_head_path,
+            stage_2_ic_lora=stage_2_ic_lora,
+            tiling=tiling,
         )
 
     def __init__(
@@ -64,23 +85,27 @@ class LTXIcLoraPipeline:
         streaming_prefetch_count: int | None,
         lora_strength: float = 1.0,
         *,
+        offload_mode: OffloadMode,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
         duration_head_path: str | None = None,
+        stage_2_ic_lora: bool = False,
+        tiling: IcLoraTiling | None = None,
     ) -> None:
         from ltx_core.loader.primitives import LoraPathStrengthAndSDOps
         from ltx_core.loader.sd_ops import LTXV_LORA_COMFY_RENAMING_MAP
         from ltx_core.quantization.fp8_cast import build_policy as build_fp8_cast_policy
-        from ltx_pipelines.ic_lora import ICLoraPipeline
-        from ltx_pipelines.utils.types import OffloadMode
+        from ltx_pipelines.ic_lora import DEFAULT_IC_LORA_STAGES
+        from services.ic_lora_pipeline.tiled_ic_lora_pipeline import TiledICLoraPipeline
 
         self._device = device
+        self._stage_2_ic_lora = stage_2_ic_lora
+        self._tiling = tiling
         self._validate_lora_keys(lora_path)
         lora_entry = LoraPathStrengthAndSDOps(path=lora_path, strength=lora_strength, sd_ops=LTXV_LORA_COMFY_RENAMING_MAP)
         self._checkpoint_path = checkpoint_path
         self._quantization = build_fp8_cast_policy(checkpoint_path) if device_supports_fp8(device) else None
-        offload_mode = offload_mode_for_prefetch_count(streaming_prefetch_count, device)
-        self.pipeline = ICLoraPipeline(
+        self.pipeline = TiledICLoraPipeline(
             model_paths=build_model_paths(
                 checkpoint_path,
                 gemma_root,
@@ -93,14 +118,63 @@ class LTXIcLoraPipeline:
             device=device,
             quantization=self._quantization,
             offload_mode=offload_mode,
+            # Stage 2 keeps the IC-LoRA and the reference. The default recipe drops both.
+            stages=(
+                (DEFAULT_IC_LORA_STAGES[0], replace(DEFAULT_IC_LORA_STAGES[1], apply_ic_lora=True))
+                if stage_2_ic_lora
+                else None
+            ),
         )
-        # use_lora_in_stage_2 conditions stage 2 on the full-res reference video (~doubles
-        # the attention sequence). A fully-resident stage 2 (offload_mode NONE, i.e. no
-        # streaming_prefetch_count was set) can overflow VRAM even on high-VRAM cards.
-        # Tracked here so _ensure_stage_2_streams_for_lora can force streaming, once, the
-        # first time use_lora_in_stage_2 is actually requested -- construction-time, not
-        # per-call, per services.patches.ic_lora_stage2_lora's note on this. See there.
-        self._stage_2_streams = offload_mode != OffloadMode.NONE
+
+    def _chunk_carry_frames(self) -> int:
+        return ic_lora_carry_frames(self._tiling)
+
+    def _decode_tiling(
+        self,
+        *,
+        skip_stage_2: bool,
+        height: int,
+        width: int,
+        num_frames: int,
+        chunk_config: ChunkConfig | None,
+    ) -> PipelineTilingType:
+        """Decode tiling for the picture the decoder sees.
+
+        A single-stage run decodes at half the canvas. Upstream plans ``AUTO_TILING``
+        against the full canvas, which is four times the pixels. At 4K that plan finds no
+        tile that fits and the job fails before the first denoising step. On CUDA the
+        decode patch plans the tiles again from the real latent, so only this early plan
+        must not fail.
+        """
+        if not skip_stage_2:
+            return auto_tiling_config()
+        decoder = self.pipeline.video_decoder
+        window = num_frames if chunk_config is None else min(num_frames, chunk_config.chunk_pixel_frames)
+        return resolve_tiling_config(
+            decoder.checkpoint_path,
+            height=height // 2,
+            width=width // 2,
+            num_frames=window,
+            device=self._device,
+            diffvae_optimization=decoder.diffvae_optimization,
+        )
+
+    def _tile_stage_1(self, stage_width: int, stage_height: int, tiling: IcLoraTiling) -> None:
+        """Tile the transformer on stage 1 at the tile size that fits this canvas.
+
+        The tile follows the canvas orientation, which is known only here, so the stage
+        list is set per job. A pipeline serves one job at a time.
+        """
+        from ltx_pipelines.ic_lora import spatial_tiled_ic_lora_stages
+
+        tile_width, tile_height = tiling.tile_size(stage_width, stage_height)
+        logger.info("[ic-lora] tiled: %dx%d tiles on %dx%d", tile_width, tile_height, stage_width, stage_height)
+        self.pipeline.stages = spatial_tiled_ic_lora_stages(
+            tile_height=tile_height,
+            tile_width=tile_width,
+            overlap_fraction=IC_LORA_TILE_OVERLAP,
+            apply_ic_lora=(True, False),
+        )
 
     @staticmethod
     def _validate_lora_keys(lora_path: str) -> None:
@@ -144,23 +218,27 @@ class LTXIcLoraPipeline:
                 name, len(adapter_keys), len(targeted),
             )
 
-    def _ensure_stage_2_streams_for_lora(self) -> None:
-        """Force stage 2 onto the streaming path the first time use_lora_in_stage_2 is
-        requested, and keep it that way for this pipeline's lifetime (construction-time
-        override, not a per-call one -- see the note in services.patches.ic_lora_stage2_lora).
-        No-op if stage 2 already streams (streaming_prefetch_count was already set)."""
-        if self._stage_2_streams:
-            return
-        from ltx_pipelines.utils.blocks import DiffusionStage
+    def _stable_decode_tiling(
+        self, chunk_config: ChunkConfig | None, height: int, width: int, num_frames: int
+    ) -> TilingConfigType:
+        """Explicit decode tiling for the stable-budget retry (CUDA only).
 
-        self.pipeline.stage_2 = DiffusionStage.from_checkpoint(  # type: ignore[reportUnknownMemberType]
-            self._checkpoint_path,
-            self.pipeline.dtype,
-            self._device,
-            quantization=self._quantization,
-            offload_mode=offload_mode_for_prefetch_count(1, self._device),
+        Mirrors the arguments upstream resolves AUTO_TILING with (per-window
+        frames, the decoder's own optimization mode, no keyframes — this wrapper
+        never passes decode_with_keyframes), so the retry differs from the first
+        attempt only in the budget number. Decode re-resolves post-evict anyway;
+        this config survives the early gate and tiles the reference encode.
+        """
+        return resolve_cuda_decode_tiling_retry(
+            self.pipeline.video_decoder.checkpoint_path,
+            height=height,
+            width=width,
+            num_frames=num_frames,
+            chunk_pixel_frames=chunk_config.chunk_pixel_frames if chunk_config is not None else None,
+            device=self._device,
+            keyframes=False,
+            diffvae_optimization=self.pipeline.video_decoder.diffvae_optimization,
         )
-        self._stage_2_streams = True
 
     def _run_inference(
         self,
@@ -175,10 +253,13 @@ class LTXIcLoraPipeline:
         tiling_config: PipelineTilingType,
         skip_stage_2: bool,
         conditioning_attention_mask: torch.Tensor | None,
-    ) -> tuple[torch.Tensor | Iterator[torch.Tensor], AudioOrNone, TilingConfigType | None]:
-        from ltx_pipelines.utils.args import ImageConditioningInput as _LtxImageInput
+        chunk_config: ChunkConfig | None = None,
+    ) -> InferenceResult:
+        """Run the pipeline. A chunked job streams: ``__call__`` would collect every
+        decoded window on the GPU first."""
+        from ltx_pipelines.utils.types import ImageConditioningInput as _LtxImageInput
 
-        video, audio, resolved_tiling = self.pipeline(
+        kwargs = PipelineKwargs(
             prompt=prompt,
             seed=seed,
             height=height,
@@ -191,7 +272,17 @@ class LTXIcLoraPipeline:
             skip_stage_2=skip_stage_2,
             conditioning_attention_mask=conditioning_attention_mask,
         )
-        return video, audio, resolved_tiling
+        if chunk_config is None:
+            result = self.pipeline(**kwargs)
+            return InferenceResult(result.video, result.audio, result.num_frames, result.tiling_config)
+        from ltx_pipelines.chunks import split_decoded_chunks
+
+        chunks, resolved_frames, resolved_tiling = self.pipeline.stream_chunks(
+            **kwargs, chunk_config=chunk_config
+        )
+        video, audio, audio_sampling_rate = split_decoded_chunks(chunks)
+        streams = (video, chunks) if audio is None else (video, audio, chunks)
+        return InferenceResult(video, audio, resolved_frames, resolved_tiling, audio_sampling_rate, streams)
 
     def _load_mask_tensor(self, path: str, num_frames: int) -> torch.Tensor:
         """Load an outpaint mask video as a (1, 1, F, H, W) float tensor in [0, 1].
@@ -214,28 +305,6 @@ class LTXIcLoraPipeline:
         single = torch.as_tensor(gray, dtype=torch.float32).to(self._device)  # (H, W)
         return single[None, None, None].expand(1, 1, num_frames, -1, -1)  # (1, 1, F, H, W) broadcast view
 
-    def _load_source_audio(self, path: str) -> AudioOrNone:
-        from dataclasses import replace
-
-        from ltx_pipelines.utils.media_io import decode_audio_from_file
-
-        src = decode_audio_from_file(path, self._device)
-        if src is None:
-            return None
-        # decode_audio_from_file returns (1, channels, samples), but encode_video's writer
-        # expects a 2D (channels, samples) tensor with exactly 2 channels. Feeding the 3D
-        # tensor flattens it in planar order (LL..RR) and it gets misread as interleaved
-        # stereo (LRLR..) -> the audio plays sped up and loops. Drop the batch dim and
-        # normalize to stereo.
-        waveform = src.waveform
-        if waveform.ndim == 3:
-            waveform = waveform.squeeze(0)
-        if waveform.shape[0] == 1:
-            waveform = waveform.repeat(2, 1)
-        elif waveform.shape[0] > 2:
-            waveform = waveform[:2]
-        return replace(src, waveform=waveform)
-
     @torch.inference_mode()
     def generate(
         self,
@@ -254,13 +323,20 @@ class LTXIcLoraPipeline:
         source_audio_path: str | None = None,
         mute_audio: bool = False,
         conditioning_mask_path: str | None = None,
+        chunk_pixel_frames: int | None = None,
     ) -> None:
-        # When Stage 2 runs, optionally keep the IC-LoRA active in it (so the
-        # transformation survives refinement). Honoured by
-        # services.patches.ic_lora_stage2_lora; a no-op attribute otherwise.
         if use_lora_in_stage_2:
-            self._ensure_stage_2_streams_for_lora()
-        self.pipeline.use_lora_in_stage_2 = use_lora_in_stage_2  # type: ignore[attr-defined]
+            logger.warning("[ic-lora] use_lora_in_stage_2 is deprecated and ignored (LTXP-514)")
+        # A still at a negative frame index is an IC-LoRA reference token. A stage
+        # without the IC-LoRA has no place for it, so fail before any GPU work.
+        if any(img.frame_idx < 0 for img in images) and not skip_stage_2 and not self._stage_2_ic_lora:
+            raise ValueError("A reference still at a negative frame index needs the IC-LoRA on stage 2")
+        if self._tiling is not None:
+            if not skip_stage_2:
+                raise ValueError("A tiled IC-LoRA runs a single stage")
+            if any(img.frame_idx < 0 for img in images):
+                # Upstream keeps such a token whole in every tile instead of cropping it.
+                raise ValueError("A tiled IC-LoRA cannot take a reference still")
         # Stage-1-only outputs height//2 x width//2. Scale the passed canvas by
         # resolution_factor so the result lands at the desired fraction of native
         # (2.0 = native target, 1.0 = half). Round to a multiple of 128: stage-1 runs
@@ -277,12 +353,29 @@ class LTXIcLoraPipeline:
             if conditioning_mask_path is not None
             else None
         )
+        if self._tiling is not None:
+            self._tile_stage_1(width // 2, height // 2, self._tiling)
         # Stage-1 (the heavy diffusion) runs at half the passed canvas — this is the main
         # cost driver, so log it to make slow runs explicable.
         logger.info(
             "[ic-lora] stage-1 %dx%d, %d frames (skip_stage_2=%s, resolution_factor=%.2f)",
             width // 2, height // 2, num_frames, skip_stage_2, resolution_factor,
         )
+        chunk_config, chunk_count = plan_chunks(
+            chunk_pixel_frames,
+            width=width,
+            height=height,
+            num_frames=num_frames,
+            frame_rate=frame_rate,
+            carry_frames=self._chunk_carry_frames(),
+        )
+        if chunk_config is not None:
+            logger.info(
+                "[ic-lora] chunked: %d windows of %d frames (carry %d)",
+                chunk_count,
+                chunk_config.chunk_pixel_frames,
+                chunk_config.next_video_carry_frames,
+            )
         cuda = torch.cuda.is_available() and self._device.type == "cuda"
         base_gb = 0.0
         if cuda:
@@ -295,57 +388,84 @@ class LTXIcLoraPipeline:
                     "reduce frames (shorter clip / lower FPS) or RES FACTOR.",
                     free_gb,
                 )
-        try:
-            video, audio, resolved_tiling = self._run_inference(
-                prompt=prompt,
-                seed=seed,
-                height=height,
-                width=width,
-                num_frames=num_frames,
-                frame_rate=frame_rate,
-                images=images,
-                video_conditioning=video_conditioning,
-                tiling_config=auto_tiling_config(),
-                skip_stage_2=skip_stage_2,
-                conditioning_attention_mask=conditioning_attention_mask,
-            )
-            # Audio: "off" drops it entirely; "source" muxes the input clip's soundtrack and
-            # discards the prompt-synthesized model audio; otherwise keep the generated audio.
-            if mute_audio:
-                audio = None
-            elif source_audio_path is not None:
-                audio = self._load_source_audio(source_audio_path)
-                if audio is not None:
-                    from dataclasses import replace
+        def _attempt(tiling_config: PipelineTilingType) -> None:
+            from services.denoising_progress import distilled_total_steps, track_denoising
 
-                    v_dur = num_frames / frame_rate
-                    # Trim the source soundtrack to the generated video's length. A longer
-                    # source (e.g. an 8s clip rendered to 5s) would otherwise keep playing
-                    # over a frozen last frame.
-                    max_samples = int(round(v_dur * audio.sampling_rate))
-                    if audio.waveform.shape[-1] > max_samples:
-                        audio = replace(audio, waveform=audio.waveform[..., :max_samples])
-                    a_dur = audio.waveform.shape[-1] / audio.sampling_rate
-                    logger.info(
-                        "[ic-lora] source audio: %dHz %dch %.2fs (video %.2fs)%s",
-                        audio.sampling_rate, audio.waveform.shape[0], a_dur, v_dur,
-                        "" if abs(a_dur - v_dur) < 0.1 else "  MISMATCH",
+            try:
+                with track_denoising(distilled_total_steps(stage_2=not skip_stage_2) * chunk_count):
+                    result = self._run_inference(
+                        prompt=prompt,
+                        seed=seed,
+                        height=height,
+                        width=width,
+                        num_frames=num_frames,
+                        frame_rate=frame_rate,
+                        images=images,
+                        video_conditioning=video_conditioning,
+                        tiling_config=tiling_config,
+                        skip_stage_2=skip_stage_2,
+                        conditioning_attention_mask=conditioning_attention_mask,
+                        chunk_config=chunk_config,
                     )
-            chunks = video_chunks_number(num_frames, resolved_tiling)
-            # round(), not int(): avoids truncating e.g. 23.976 -> 23 (encode_video int()s again).
-            encode_video_output(video=video, audio=audio, fps=round(frame_rate), output_path=output_path, video_chunks_number_value=chunks)
-        except torch.cuda.OutOfMemoryError:
-            logger.error(
-                "[ic-lora] CUDA OOM at stage-1 %dx%d x %d frames — lower RES FACTOR or trim the clip.",
-                width // 2, height // 2, num_frames,
+                    encode_result(
+                        result,
+                        output_path=output_path,
+                        num_frames=num_frames,
+                        frame_rate=frame_rate,
+                        mute_audio=mute_audio,
+                        source_audio_path=source_audio_path,
+                        streamed=chunk_config is not None,
+                        device=self._device,
+                    )
+            except torch.cuda.OutOfMemoryError:
+                logger.error(
+                    "[ic-lora] CUDA OOM at stage-1 %dx%d x %d frames — lower RES FACTOR or trim the clip.",
+                    width // 2, height // 2, num_frames,
+                )
+                raise
+
+        started = time.monotonic()
+        try:
+            _attempt(
+                self._decode_tiling(
+                    skip_stage_2=skip_stage_2,
+                    height=height,
+                    width=width,
+                    num_frames=num_frames,
+                    chunk_config=chunk_config,
+                )
             )
-            raise
+        except ValueError as exc:
+            if (
+                self._device.type != "cuda"
+                or not torch.cuda.is_available()
+                or not is_decode_tile_shortage(exc)
+            ):
+                raise
+            logger.warning(
+                "[ic-lora] decode tiling refused on the momentary budget — "
+                "retrying once against the stable decode-phase budget: %s",
+                exc,
+            )
+            decode_height, decode_width = (height // 2, width // 2) if skip_stage_2 else (height, width)
+            _attempt(self._stable_decode_tiling(chunk_config, decode_height, decode_width, num_frames))
+        # The tile and the window count tell a tiled run from a plain one, so run times can be
+        # compared. This line has no CUDA condition, so a Mac run is measured too.
+        tile = "none"
+        if self._tiling is not None:
+            tile_width, tile_height = self._tiling.tile_size(width // 2, height // 2)
+            tile = f"{tile_width}x{tile_height}"
+        logger.info(
+            "[ic-lora] run time %.0fs (%d frames, tile %s, %d window(s), process RAM %.1f GB)",
+            time.monotonic() - started, num_frames, tile, chunk_count,
+            psutil.Process().memory_info().rss / 1e9,
+        )
         if cuda:
             peak_alloc = torch.cuda.max_memory_allocated(self._device) / 1e9
             peak_resv = torch.cuda.max_memory_reserved(self._device) / 1e9
             # base = weights resident at start; (peak_alloc - base) = activation demand;
             # reserved = what nvidia-smi shows (allocator pool, usually higher than alloc).
             logger.info(
-                "[ic-lora] VRAM: base %.1f / peak alloc %.1f / peak reserved %.1f GB",
-                base_gb, peak_alloc, peak_resv,
+                "[ic-lora] VRAM: base %.1f / peak alloc %.1f / peak reserved %.1f GB (tile %s, %d window(s))",
+                base_gb, peak_alloc, peak_resv, tile, chunk_count,
             )

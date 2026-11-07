@@ -11,6 +11,7 @@ if TYPE_CHECKING:
     from ltx_core.components.guiders import MultiModalGuiderParams
     from ltx_core.loader import LoraPathStrengthAndSDOps
     from ltx_core.quantization import QuantizationPolicy
+    from ltx_pipelines.utils.types import OffloadMode
 
 
 class RetakePipeline(Protocol):
@@ -21,6 +22,7 @@ class RetakePipeline(Protocol):
         device: "torch.device",
         streaming_prefetch_count: int | None,
         *,
+        offload_mode: OffloadMode,
         loras: list["LoraPathStrengthAndSDOps"] | None = None,
         quantization: "QuantizationPolicy | None" = None,
         video_vae_path: str | None = None,
@@ -48,6 +50,10 @@ class RetakePipeline(Protocol):
         target_width: int | None = None,
         target_height: int | None = None,
         target_frames: int | None = None,
+        encode_start_time: float = 0.0,
+        encode_max_duration: float | None = None,
+        content_width: int | None = None,
+        content_height: int | None = None,
     ) -> None: ...
 
     def extend(
@@ -66,4 +72,8 @@ class RetakePipeline(Protocol):
         target_width: int | None = None,
         target_height: int | None = None,
         target_frames: int | None = None,
+        encode_start_time: float = 0.0,
+        encode_max_duration: float | None = None,
+        content_width: int | None = None,
+        content_height: int | None = None,
     ) -> None: ...

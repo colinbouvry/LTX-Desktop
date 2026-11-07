@@ -18,27 +18,27 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 
 import torch
 
-from services.ltx_pipeline_common import auto_tiling_config, build_model_paths, offload_mode_for_prefetch_count
+from services.ltx_pipeline_common import build_model_paths
 from services.patches import sage_attention_gate
 
 logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
-    from ltx_pipelines.utils.media_io.color_config import HDRColorSpace
+    from ltx_pipelines.utils.media_io.color_config import EXRColorSpace
+    from ltx_pipelines.utils.types import OffloadMode
 
 
-def to_encoder_working_space(frames: "torch.Tensor", color_space: "HDRColorSpace") -> "torch.Tensor":
-    """Compress linear HDR frames into the signal the HDR encode sink expects.
+def exr_color_space() -> "EXRColorSpace":
+    """Rec.709 scene-linear: the source is an SDR Rec.709 clip, so tagging the EXRs with
+    a wider working space would claim primaries the signal never had."""
+    from ltx_pipelines.utils.media_io.color_config import EXRColorSpace
 
-    ``HDRICLoraPipeline`` returns *linear* HDR (``[0, inf)``), but ``encode_video``
-    documents its HDR input as the compressed working-space signal in ``[0, 1]`` and
-    decompresses it again for both the HLG master and the EXRs. Passing linear data
-    straight through produces a black clip carrying correct HDR tags -- mid-grey 0.18
-    lands at 0.011 and everything above 1.0 saturates -- so compress with the very curve
-    the sink will invert. That curve is ``color_space.transfer`` (ACEScct for every
-    member today), *not* the LogC3 the pipeline decoded with.
-    """
-    return color_space.transfer.compress(frames)
+    return EXRColorSpace.SRGB_LINEAR
+
+
+def exr_dir_for(output_path: Path) -> Path:
+    """Where the encoder puts the EXR frames: ``<stem>_<colour space>_exr`` beside the master."""
+    return output_path.with_name(f"{output_path.stem}_{exr_color_space().value}_exr")
 
 
 class LTXHdrPipeline:
@@ -54,17 +54,20 @@ class LTXHdrPipeline:
         device: torch.device,
         streaming_prefetch_count: int | None,
         *,
+        offload_mode: "OffloadMode",
         hdr_lora_path: str,
         scene_embeddings_path: str,
         video_vae_path: str | None = None,
         audio_vae_path: str | None = None,
     ) -> "LTXHdrPipeline":
+        # The one-stage HDR pipeline has no upsampler and does not stream by prefetch
+        # count; the handler resolves the offload mode, as for every other pipeline.
+        del upsampler_path, streaming_prefetch_count
         return LTXHdrPipeline(
             checkpoint_path=checkpoint_path,
             gemma_root=gemma_root,
-            upsampler_path=upsampler_path,
             device=device,
-            streaming_prefetch_count=streaming_prefetch_count,
+            offload_mode=offload_mode,
             hdr_lora_path=hdr_lora_path,
             scene_embeddings_path=scene_embeddings_path,
             video_vae_path=video_vae_path,
@@ -75,10 +78,9 @@ class LTXHdrPipeline:
         self,
         checkpoint_path: str,
         gemma_root: str | None,
-        upsampler_path: str,
         device: torch.device,
-        streaming_prefetch_count: int | None,
         *,
+        offload_mode: "OffloadMode",
         hdr_lora_path: str,
         scene_embeddings_path: str,
         video_vae_path: str | None = None,
@@ -94,17 +96,16 @@ class LTXHdrPipeline:
                 video_vae_path=video_vae_path,
                 audio_vae_path=audio_vae_path,
             ),
-            spatial_upsampler_path=upsampler_path,
             hdr_lora=hdr_lora_path,
             text_embeddings_path=scene_embeddings_path,
             device=device,
-            offload_mode=offload_mode_for_prefetch_count(streaming_prefetch_count, device),
+            offload_mode=offload_mode,
         )
 
         # The scene embeddings are the pipeline's only conditioning. Reading them back
         # here costs nothing and turns a corrupt load into an immediate, named failure
         # rather than five minutes of denoising that ends in an all-NaN clip.
-        video_context, _ = self.pipeline.text_embeddings
+        video_context = self.pipeline.video_context
         if not bool(torch.isfinite(video_context).all()):
             raise RuntimeError(
                 f"HDR scene embeddings loaded as non-finite from {scene_embeddings_path}"
@@ -131,11 +132,11 @@ class LTXHdrPipeline:
     ) -> str:
         """Convert ``source_path`` to HDR, writing an HLG master to ``output_path``.
 
-        Returns the master's path; EXR frames land in a sibling directory the encoder
-        names after it.
+        Returns the master's path; EXR frames land in the sibling directory
+        ``exr_dir_for`` names. The pipeline reads size, length and rate from the file
+        itself, so the probed values here only serve the log.
         """
-        from ltx_pipelines.utils.media_io import encode_video
-        from ltx_pipelines.utils.media_io.color_config import HDRColorSpace
+        from ltx_pipelines.utils.media_io import VideoInput, encode_video
 
         if self._device.type == "cuda":
             free, total = torch.cuda.mem_get_info()
@@ -144,58 +145,48 @@ class LTXHdrPipeline:
                 free / 1024**3, total / 1024**3,
                 torch.cuda.memory_reserved() / 1024**3,
             )
+        logger.info("[hdr] source %dx%d, %d frames @ %.3f fps", width, height, num_frames, frame_rate)
 
         # SageAttention's INT8 kernel computes this pipeline entirely to NaN -- measured
         # 12288000/12288000 non-finite on a 512x320/25-frame clip, versus a correct
-        # linear signal (max 55.08) with it off and everything else held identical. Its
-        # dispatch wrapper only falls back on an exception, so a wrong result passes
-        # silently and encodes into a correctly tagged black clip.
+        # signal with it off and everything else held identical. Its dispatch wrapper
+        # only falls back on an exception, so a wrong result passes silently and encodes
+        # into a correctly tagged black clip.
         with sage_attention_gate.disabled():
-            frames = self.pipeline(
+            # An app render is display-referred sRGB, hence gamma_encoded.
+            acescct, fps = self.pipeline(
+                video=VideoInput(Path(source_path), gamma_encoded=True),
                 seed=seed,
-                height=height,
-                width=width,
-                num_frames=num_frames,
-                frame_rate=frame_rate,
-                video_conditioning=[(source_path, conditioning_strength)],
-                tiling_config=auto_tiling_config(),
+                conditioning_strength=conditioning_strength,
                 high_quality_hdr=high_quality,
             )
 
-        # A degenerate result must not reach the encoder. NaN or an all-zero signal both
+        # A degenerate result must not reach the encoder. NaN or a flat signal both
         # encode into a small, perfectly well-tagged HDR file that no downstream check
         # flags -- the failure only shows up as a black clip in the timeline. Fail loudly
-        # instead, and log the range so the next diagnosis starts from data.
-        finite = frames[torch.isfinite(frames)]
-        n_bad = int(frames.numel() - finite.numel())
+        # instead, and log the range so the next diagnosis starts from data. The signal
+        # is ACEScct in [0, 1], already the form the encode sink expects.
+        finite = acescct[torch.isfinite(acescct)]
+        n_bad = int(acescct.numel() - finite.numel())
         if n_bad or finite.numel() == 0:
             raise RuntimeError(
-                f"HDR pipeline returned {n_bad}/{frames.numel()} non-finite values; "
+                f"HDR pipeline returned {n_bad}/{acescct.numel()} non-finite values; "
                 "refusing to encode a black clip"
             )
-        peak = float(finite.max())
-        logger.info(
-            "[hdr] linear signal: min=%.4f max=%.4f mean=%.4f",
-            float(finite.min()), peak, float(finite.mean()),
-        )
-        if peak <= 0.0:
-            raise RuntimeError("HDR pipeline returned an all-zero signal; refusing to encode")
+        low, high = float(finite.min()), float(finite.max())
+        logger.info("[hdr] ACEScct signal: min=%.4f max=%.4f mean=%.4f", low, high, float(finite.mean()))
+        if high - low < 1e-4:
+            raise RuntimeError("HDR pipeline returned a flat signal; refusing to encode")
 
         Path(output_path).parent.mkdir(parents=True, exist_ok=True)
-        # Rec.709 scene-linear: the source is an SDR Rec.709 clip, so tagging the EXRs
-        # with a wider working space would claim primaries the signal never had.
-        color_space = HDRColorSpace.SRGB_LINEAR
-
-        compressed = to_encoder_working_space(frames, color_space)
-
         # Passing color_space is what switches the encoder off its 8-bit SDR default.
         encode_video(
-            video=compressed,
-            fps=int(frame_rate),
+            video=acescct,
+            fps=round(fps),
             audio=None,
             output_path=output_path,
             video_chunks_number=1,
-            color_space=color_space,
+            color_space=exr_color_space(),
         )
         if not os.path.exists(output_path):
             raise RuntimeError(f"HDR encode produced no file at {output_path}")

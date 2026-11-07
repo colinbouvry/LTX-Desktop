@@ -2,11 +2,19 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
+import os
 import threading
+from collections.abc import AsyncIterator, Mapping
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from pathlib import Path
 
+from api_types import LTXLocalModelId
 from state.app_settings import AppSettings
 from handlers import (
+    AssetHandler,
     DownloadHandler,
     GenerationHandler,
     HealthHandler,
@@ -23,11 +31,21 @@ from handlers import (
     HdrHandler,
     TtsHandler,
     OutputsHandler,
+    FeatureFlagsHandler,
     RuntimePolicyHandler,
     SettingsHandler,
     TextHandler,
     VideoGenerationHandler,
 )
+from handlers.dashboard_handler import DashboardHandler
+from handlers.queued_generation_handler import QueuedGenerationHandler
+from runtime_config.offerings import OFFERING_IDS, resolve_offering_local_model_id
+from handlers.assistant_handler import AssistantHandler
+from services.assistant_provider import AssistantProvider, DesktopAssistantProvider
+from services.assistant_models import LocalAssistantModels, FileAssistantModels
+from services.llama_runtime import LlamaRuntime
+from handlers.base import resolve_models_dir
+from handlers.assistant_models_handler import AssistantModelsHandler
 from runtime_config.runtime_config import RuntimeConfig
 from services.interfaces import (
     A2VPipeline,
@@ -51,9 +69,40 @@ from services.interfaces import (
     VideoProcessor,
 )
 from services.hdr_pipeline.ltx_hdr_pipeline import LTXHdrPipeline
+from services.analytics import AnalyticsService, QueuedEnhancement
 from services.lora_catalog import LoraCatalogProvider
+from services.store import Store
+from services.records import GenerationRecord, UnavailableError
+from services.unavailable_store import UnavailableStore
+from services.generation_queue.registry import ExecutorRegistry
+from services.generation_queue.runner import QueueRunner
+from services.features.video import (
+    AUDIO_TO_VIDEO_FEATURE,
+    EXTEND_FEATURE,
+    FEATURE as TEXT_TO_VIDEO_FEATURE,
+    IMAGE_TO_VIDEO_FEATURE,
+    RETAKE_FEATURE,
+    SYNTHESIZED_IC_LORA_EXECUTORS,
+    AudioToVideoExecutor,
+    IcLoraRecipeExecutor,
+    ExtendExecutor,
+    ImageToVideoExecutor,
+    RebindableAssetResolver,
+    RetakeExecutor,
+    TextToVideoExecutor,
+)
+from services.features.ic_lora_recipes import queued_ic_lora_recipes
+from services.features.lora_recipes import (
+    i2v_lora_recipes,
+    make_recipe_lora_resolver,
+    make_recipe_prompt_wrap,
+    t2v_lora_recipes,
+)
+from services.generation_queue.types import GenerationExecutor
 from services.prompt_enhancer_pipeline.gemini_prompt_enhancer_pipeline import GeminiPromptEnhancerPipeline
 from state.app_state_types import AppState, TextEncoderState
+
+logger = logging.getLogger(__name__)
 
 
 class AppHandler:
@@ -86,6 +135,10 @@ class AppHandler:
         prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline],
         tts_pipeline_class: type[KokoroTtsLoader],
         pocket_tts_pipeline_class: type[PocketTtsLoader],
+        store: Store,
+        generation_executors: Mapping[str, GenerationExecutor] | None = None,
+        assistant_provider: AssistantProvider | None = None,
+        assistant_models: LocalAssistantModels | None = None,
     ) -> None:
         self.config = config
 
@@ -113,6 +166,12 @@ class AppHandler:
         self.pocket_tts_pipeline_class = pocket_tts_pipeline_class
 
         self._lock = threading.RLock()
+        self.analytics = AnalyticsService(
+            http=http,
+            task_runner=task_runner,
+            sink_url=os.environ.get("LTX_ANALYTICS_SINK_URL", ""),
+            token=os.environ.get("LTX_ANALYTICS_TOKEN", ""),
+        )
 
         self.state = AppState(
             downloading_session=None,
@@ -127,6 +186,10 @@ class AppHandler:
         # Handlers (wired in dependency order)
         # ============================================================
 
+        self.assistant_runtime = LlamaRuntime(config.app_data_dir)
+        local_assistant_models = assistant_models or FileAssistantModels(
+            lambda: resolve_models_dir(self.state, config), model_downloader, self.assistant_runtime,
+        )
         self.settings = SettingsHandler(
             state=self.state,
             lock=self._lock,
@@ -163,6 +226,8 @@ class AppHandler:
             model_downloader=model_downloader,
             task_runner=task_runner,
             config=config,
+            gpu_info=gpu_info,
+            high_res_enabled=self._high_res_video_to_video_enabled,
         )
 
         self.text = TextHandler(
@@ -186,10 +251,40 @@ class AppHandler:
             a2v_pipeline_class=a2v_pipeline_class,
             quality_a2v_pipeline_class=quality_a2v_pipeline_class,
             retake_pipeline_class=retake_pipeline_class,
+            high_res_enabled=self._high_res_video_to_video_enabled,
             config=config,
+            gpu_info=gpu_info,
         )
 
         self.generation = GenerationHandler(state=self.state, lock=self._lock, config=config)
+        self.assistant_models = AssistantModelsHandler(
+            state=self.state, lock=self._lock, models=local_assistant_models,
+            task_runner=task_runner, generation=self.generation,
+        )
+
+        @asynccontextmanager
+        async def assistant_gpu_session() -> AsyncIterator[None]:
+            # Waits for the running video only; queued videos start after this step.
+            with self.generation.queue_yields():
+                while not self.generation.try_reserve_generation_start(persistent=True):
+                    await asyncio.sleep(0.25)
+            try:
+                eviction = asyncio.ensure_future(asyncio.to_thread(self.pipelines.evict_resident_pipeline))
+                try:
+                    await asyncio.shield(eviction)
+                except asyncio.CancelledError:
+                    # The eviction thread cannot be cancelled; keep the GPU until it finishes.
+                    await asyncio.gather(eviction, return_exceptions=True)
+                    raise
+                yield
+            finally:
+                self.generation.release_generation_start_reservation()
+
+        self._assistant_provider = assistant_provider or DesktopAssistantProvider(
+            self.assistant_runtime, local_assistant_models.path,
+            projector_path=local_assistant_models.projector_path,
+            reserve_generation=assistant_gpu_session,
+        )
 
         # Before video generation: local text encoding has no server-side rewrite step, so the
         # generation path runs this enhancer itself.
@@ -214,7 +309,99 @@ class AppHandler:
             prompt_enhancement_handler=self.prompt_enhancement,
             ltx_api_client=ltx_api_client,
             config=config,
+            gpu_info=gpu_info,
         )
+
+        self._lora_catalog_provider = lora_catalog_provider
+        self.ic_lora = IcLoraHandler(
+            state=self.state,
+            lock=self._lock,
+            generation_handler=self.generation,
+            pipelines_handler=self.pipelines,
+            text_handler=self.text,
+            prompt_enhancement_handler=self.prompt_enhancement,
+            video_processor=video_processor,
+            lora_catalog=lora_catalog_provider,
+            config=config,
+            gpu_info=gpu_info,
+            high_res_enabled=self._high_res_video_to_video_enabled,
+        )
+        self._queued_asset_resolver: RebindableAssetResolver | None = None
+        if generation_executors is None:
+            self._queued_asset_resolver = RebindableAssetResolver(store)
+            executors: dict[str, GenerationExecutor] = {
+                TEXT_TO_VIDEO_FEATURE: TextToVideoExecutor(self.video_generation),
+                IMAGE_TO_VIDEO_FEATURE: ImageToVideoExecutor(
+                    self.video_generation, self._queued_asset_resolver
+                ),
+            }
+            # Each t2v LoRA recipe reuses the text-to-video executor, keyed on its
+            # Explore id, with its scaffold applied post-enhance. i2v recipes reuse
+            # the image-to-video executor the same way (start frame + LoRA).
+            for recipe in t2v_lora_recipes():
+                executors[recipe.recipe_id] = TextToVideoExecutor(
+                    self.video_generation,
+                    prompt_wrap=make_recipe_prompt_wrap(recipe),
+                    lora_resolver=make_recipe_lora_resolver(
+                        recipe,
+                        catalog=self._lora_catalog_provider,
+                        models_dir=lambda: self.video_generation.models_dir,
+                    ),
+                )
+            for recipe in i2v_lora_recipes():
+                executors[recipe.recipe_id] = ImageToVideoExecutor(
+                    self.video_generation,
+                    self._queued_asset_resolver,
+                    prompt_wrap=make_recipe_prompt_wrap(recipe),
+                    lora_resolver=make_recipe_lora_resolver(
+                        recipe,
+                        catalog=self._lora_catalog_provider,
+                        models_dir=lambda: self.video_generation.models_dir,
+                    ),
+                )
+            executors[AUDIO_TO_VIDEO_FEATURE] = AudioToVideoExecutor(
+                self.video_generation, self._queued_asset_resolver
+            )
+            executors[RETAKE_FEATURE] = RetakeExecutor(
+                self.pipelines,
+                self._queued_asset_resolver,
+                self.text,
+                lambda: self.video_generation.models_dir,
+                config.default_negative_prompt,
+                self.generation,
+                self.prompt_enhancement,
+            )
+            executors[EXTEND_FEATURE] = ExtendExecutor(
+                self.pipelines,
+                self._queued_asset_resolver,
+                self.text,
+                lambda: self.video_generation.models_dir,
+                config.default_negative_prompt,
+                self.generation,
+                self.prompt_enhancement,
+            )
+            for recipe in queued_ic_lora_recipes():
+                if recipe.kind != "video":
+                    executors[recipe.recipe_id] = SYNTHESIZED_IC_LORA_EXECUTORS[recipe.kind](
+                        self.ic_lora,
+                        self._queued_asset_resolver,
+                        lambda: self.video_generation.models_dir,
+                        recipe=recipe,
+                    )
+                    continue
+                executors[recipe.recipe_id] = IcLoraRecipeExecutor(
+                    self.ic_lora,
+                    self._queued_asset_resolver,
+                    lambda: self.video_generation.models_dir,
+                    catalog_id=recipe.catalog_id,
+                    cutout=recipe.cutout,
+                    upscales_to_cell=recipe.upscales_to_cell,
+                    high_res_enabled=self._high_res_video_to_video_enabled,
+                )
+            self.executor_registry = ExecutorRegistry(executors)
+        else:
+            self.executor_registry = ExecutorRegistry(generation_executors)
+        self._bind_store(store)
 
         self.image_generation = ImageGenerationHandler(
             state=self.state,
@@ -252,6 +439,7 @@ class AppHandler:
             pocket_tts_pipeline_class=pocket_tts_pipeline_class,
             config=config,
         )
+        self.feature_flags = FeatureFlagsHandler(lock=self._lock, config=config)
 
         self.suggest_gap_prompt = SuggestGapPromptHandler(
             state=self.state,
@@ -280,17 +468,6 @@ class AppHandler:
             text_handler=self.text,
         )
 
-        self.ic_lora = IcLoraHandler(
-            state=self.state,
-            lock=self._lock,
-            generation_handler=self.generation,
-            pipelines_handler=self.pipelines,
-            text_handler=self.text,
-            video_processor=video_processor,
-            lora_catalog=lora_catalog_provider,
-            config=config,
-        )
-
         self.downloads.cleanup_downloading_dir()
 
         self.load_persistent_state(default_settings)
@@ -298,7 +475,94 @@ class AppHandler:
     def load_persistent_state(self, default_settings: AppSettings) -> None:
         """Load persisted state from disk (settings, HF auth token, etc.)."""
         self.settings.load_settings(default_settings)
+        self.generation_queue.set_checkpoint_drive_type(
+            self.settings.refresh_checkpoint_drive_type()
+        )
         self.hf_auth.load_token()
+        try:
+            self.queued_generations.recover_on_boot()
+        except UnavailableError:
+            logger.warning(
+                "Store boot recovery failed; store unavailable at %s",
+                self.config.app_data_dir / "store.sqlite3",
+                exc_info=True,
+            )
+            self._bind_store(UnavailableStore())
+
+    def _queued_local_model_id(self, generation: GenerationRecord) -> LTXLocalModelId | None:
+        """The checkpoint this queued job will encode with, not the active model."""
+        params = generation.spec.get("params")
+        if not isinstance(params, dict):
+            return None
+        model = params.get("model")
+        if not isinstance(model, str) or model not in OFFERING_IDS:
+            return None
+        return resolve_offering_local_model_id(self.video_generation.models_dir, model)
+
+    def _queued_enhancement_policy(self, generation: GenerationRecord) -> QueuedEnhancement:
+        settings = self.state.app_settings
+        model_id = self._queued_local_model_id(generation)
+        return QueuedEnhancement(
+            explore_auto_enhance_prompts=settings.explore_auto_enhance_prompts,
+            prompt_enhancer_enabled=settings.prompt_enhancer_enabled,
+            use_local_encoding=self.text.should_use_local_encoding(model_id),
+            local_enhancer_available=(
+                self.text.resolve_prompt_enhancer_root_if_downloaded(model_id) is not None
+            ),
+            gemini_video_enhance=self.prompt_enhancement.gemini_video_enhance_enabled(),
+        )
+
+    def _high_res_video_to_video_enabled(self) -> bool:
+        return self.feature_flags.get_flags().highResVideoToVideo
+
+    def _bind_store(self, store: Store) -> None:
+        if self._queued_asset_resolver is not None:
+            self._queued_asset_resolver.bind(store)
+        self.generation_queue = QueueRunner(
+            db=store,
+            generation=self.generation,
+            executors=self.executor_registry,
+            analytics=self.analytics,
+            enhancement_policy=self._queued_enhancement_policy,
+            gpu_info=self.gpu_info,
+            checkpoint_drive_type=self.config.checkpoint_drive_type,
+        )
+        self.assets = AssetHandler(
+            store=store,
+        )
+        self.queued_generations = QueuedGenerationHandler(
+            store=store,
+            executor_registry=self.executor_registry,
+            derive_local_a2v=self.video_generation.derive_local_a2v_params,
+            queue_control=self.generation_queue,
+            progress_reader=self.generation.get_generation_progress,
+            config=self.config,
+            lora_catalog_provider=self._lora_catalog_provider,
+            state=self.state,
+            lock=self._lock,
+            preflight_queued_fast=self.video_generation.preflight_queued_fast_job,
+            preflight_queued_a2v=self.video_generation.preflight_queued_a2v_job,
+            preflight_queued_edit=self.pipelines.preflight_queued_edit_job,
+            preflight_edit_matrix=self.pipelines.preflight_edit_matrix,
+            preflight_queued_ic_lora_recipe=self.ic_lora.preflight_queued_recipe_job,
+            preflight_queued_synthesized_ic_lora=self.ic_lora.preflight_queued_synthesized_job,
+            high_res_enabled=self._high_res_video_to_video_enabled,
+        )
+        self.assistant = AssistantHandler(
+            state=self.state, lock=self._lock, provider=self._assistant_provider, store=store,
+            generations=self.queued_generations, model_specs=self.video_generation.get_model_specs,
+            assets=self.assets, loras=self.catalog.list_loras, ic_loras=self.catalog.list_ic_loras,
+            local_supported=self.config.local_generations_mode != "unsupported",
+            require_local_model=self.assistant_models.require_installed,
+            save_settings=self.settings.save_settings,
+        )
+        self.dashboard = DashboardHandler(store, self._lora_catalog_provider)
+
+        def generation_finished(generation_id: str) -> None:
+            self.queued_generations.remember_finished(generation_id)
+            self.assistant.generation_finished(generation_id)
+
+        self.generation_queue.set_finished_listener(generation_finished)
 
 
 @dataclass
@@ -326,6 +590,10 @@ class ServiceBundle:
     prompt_enhancer_pipeline_class: type[PromptEnhancerPipeline]
     tts_pipeline_class: type[KokoroTtsLoader]
     pocket_tts_pipeline_class: type[PocketTtsLoader]
+    store: Store
+    generation_executors: Mapping[str, GenerationExecutor] | None = None
+    assistant_provider: AssistantProvider | None = None
+    assistant_models: LocalAssistantModels | None = None
 
 
 def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
@@ -386,7 +654,20 @@ def build_default_service_bundle(config: RuntimeConfig) -> ServiceBundle:
         prompt_enhancer_pipeline_class=LtxPromptEnhancerPipeline,
         tts_pipeline_class=KokoroTtsPipeline,
         pocket_tts_pipeline_class=PocketTtsPipeline,
+        store=open_store(config.app_data_dir),
     )
+
+
+def open_store(app_data_dir: Path) -> Store:
+    from services.sqlite_store import SqliteStore
+
+    try:
+        return SqliteStore(app_data_dir)
+    except UnavailableError:
+        logger.warning(
+            "Store unavailable at %s", app_data_dir / "store.sqlite3", exc_info=True
+        )
+        return UnavailableStore()
 
 
 def build_initial_state(
@@ -422,4 +703,8 @@ def build_initial_state(
         prompt_enhancer_pipeline_class=bundle.prompt_enhancer_pipeline_class,
         tts_pipeline_class=bundle.tts_pipeline_class,
         pocket_tts_pipeline_class=bundle.pocket_tts_pipeline_class,
+        store=bundle.store,
+        generation_executors=bundle.generation_executors,
+        assistant_provider=bundle.assistant_provider,
+        assistant_models=bundle.assistant_models,
     )
