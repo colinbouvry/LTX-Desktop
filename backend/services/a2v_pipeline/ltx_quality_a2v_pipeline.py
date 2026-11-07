@@ -139,8 +139,18 @@ class LTXQualityA2VPipeline:
         audio_start_time: float,
         audio_max_duration: float | None,
         output_path: str,
+        chunk_pixel_frames: int | None = None,
     ) -> None:
         from ltx_pipelines.utils.args import ImageConditioningInput as LtxImageInput
+
+        # Windowed generation is a distilled-pipeline mechanic; the two-stage sampler
+        # renders the clip in one pass, and silently doing so would run a job the budget
+        # priced as windows.
+        if chunk_pixel_frames is not None:
+            raise ValueError(
+                "Windowed generation (1440p and 4K) is distilled-only. Pick 1080p or below "
+                "for the non-distilled model."
+            )
 
         # The protocol's step count is the distilled path's 11; this sampler runs the
         # checkpoint's own preset instead.
