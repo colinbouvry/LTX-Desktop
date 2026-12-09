@@ -1364,6 +1364,10 @@ class IcLoraGenerateRequest(BaseModel):
     outpaint_pads: OutpaintPads | None = None
     # The user's input media for IC-LoRA mode (image or video per ic_lora.input.kind).
     input_path: str | None = None
+    # Speech (or any audio) the clip must be cut to. Stage 1 denoises against it frozen,
+    # as audio-to-video does, so the lips follow it; the output carries it as recorded.
+    # None generates the audio from the prompt, or follows ``audio_mode`` otherwise.
+    conditioning_audio_path: str | None = None
 
 
 # --- LoRA / IC-LoRA catalog ---
@@ -3306,6 +3310,9 @@ class IcLoraSheetInputs(BaseModel):
 
     # The panels. The job stitches them into one sheet when it runs.
     images: list[InputAssetRef] = Field(min_length=1, max_length=IC_LORA_SHEET_MAX_IMAGES)
+    # Optional speech for lip sync. The sheet keeps the identity, this drives the mouth: the
+    # clip is denoised against the audio frozen, and the output plays it back unchanged.
+    audio: InputAssetRef | None = None
 
 
 class CreateIcLoraSheetRequest(BaseModel):

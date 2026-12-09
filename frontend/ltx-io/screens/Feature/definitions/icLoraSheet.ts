@@ -35,12 +35,17 @@ import {
   synthesizedIcLoraVideoOptionFields,
 } from "./icLoraSynthesizedCommon.ts";
 import { negativePromptField, swapDemoNegative } from "./negativePrompt.ts";
-import { readAssetRef } from "./videoFeature.ts";
+import { readAssetRef, readGenerationInputs } from "./videoFeature.ts";
 
 type CreateIcLoraSheetRequest = components["schemas"]["CreateIcLoraSheetRequest"];
 
 export type IcLoraSheetSchema = {
   images: { kind: "image-assets"; value: AssetRef[] };
+  /**
+   * Optional speech, sent as ``inputs.audio``. The clip is cut to it with lip sync, and it
+   * replaces the audio mode. Not named ``audio``: the memory meter reads that as a flag.
+   */
+  voice: { kind: "audio-asset"; value: AssetRef | null };
   prompt: { kind: "textarea" };
   negativePrompt: { kind: "textarea" };
   model: { kind: "options"; value: OfferingId };
@@ -69,6 +74,7 @@ function defaultsFor(
   const audio = settings?.audio_mode;
   return {
     images: [],
+    voice: null,
     prompt: recipe.demoPrompt,
     negativePrompt: recipe.demoNegativePrompt || settings?.default_negative_prompt || "",
     model: "ltx-2.5-fast",
@@ -108,6 +114,7 @@ export function createIcLoraSheetDefinition(
     if (!params || !images) return null;
     return {
       images,
+      voice: readGenerationInputs(spec, "audio")?.audio ?? null,
       aspectRatio: isVideoGenerationAspectRatio(params.aspectRatio)
         ? params.aspectRatio
         : defaults.aspectRatio,
@@ -151,7 +158,10 @@ export function createIcLoraSheetDefinition(
     const variantId = icLoraVariantId(values, context);
     return {
       contract_version: 1,
-      inputs: { images: values.images.map(({ assetId }) => ({ assetId })) },
+      inputs: {
+        images: values.images.map(({ assetId }) => ({ assetId })),
+        ...(values.voice ? { audio: { assetId: values.voice.assetId } } : {}),
+      },
       params: {
         prompt: values.prompt.trim(),
         negativePrompt: values.negativePrompt.trim(),
@@ -191,6 +201,12 @@ export function createIcLoraSheetDefinition(
           placeholder: recipe.placeholder,
         },
         negativePromptField<IcLoraSheetSchema>(),
+        {
+          kind: "audio-asset",
+          id: "voice",
+          label: "Voice for lip sync (optional)",
+          dataKey: "voice",
+        },
         aspectRatio,
         ...tail,
       ],
@@ -201,7 +217,7 @@ export function createIcLoraSheetDefinition(
   }
 
   function seedValues(context: IcLoraSheetContext): IcLoraSheetValues {
-    return { ...withDefaultOffering(context.specs, defaults), images: context.seed ?? [] };
+    return { ...withDefaultOffering(context.specs, defaults), images: context.seed ?? [], voice: null };
   }
 
   return {

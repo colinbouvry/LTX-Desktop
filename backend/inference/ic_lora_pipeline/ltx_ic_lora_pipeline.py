@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import struct
+import tempfile
 import time
 from dataclasses import replace
 from pathlib import Path
@@ -262,9 +263,12 @@ class LTXIcLoraPipeline:
         conditioning_attention_mask: torch.Tensor | None,
         chunk_config: ChunkConfig | None = None,
         nag: NagConfig | None = None,
+        conditioning_audio_path: str | None = None,
     ) -> InferenceResult:
         """Run the pipeline. A chunked job streams: ``__call__`` would collect every
         decoded window on the GPU first."""
+        from ltx_pipelines.utils.media_io import AudioInput
+
         kwargs = PipelineKwargs(
             prompt=prompt,
             seed=seed,
@@ -278,6 +282,8 @@ class LTXIcLoraPipeline:
             skip_stage_2=skip_stage_2,
             conditioning_attention_mask=conditioning_attention_mask,
             nag=nag,
+            audio=None if conditioning_audio_path is None else AudioInput(Path(conditioning_audio_path)),
+            refine_audio=conditioning_audio_path is None,
         )
         if chunk_config is None:
             result = self.pipeline(**kwargs)
@@ -328,6 +334,54 @@ class LTXIcLoraPipeline:
         conditioning_mask_path: str | None = None,
         chunk_pixel_frames: int | None = None,
         nag: NagConfig | None = None,
+        conditioning_audio_path: str | None = None,
+    ) -> None:
+        """``conditioning_audio_path`` drives the clip like audio-to-video: stage 1 denoises
+        against it frozen, no stage refines it, and the output plays it unchanged. It wins
+        over ``source_audio_path`` and ``mute_audio``."""
+        if conditioning_audio_path is not None:
+            with tempfile.TemporaryDirectory(prefix="ic_lora_audio_") as scratch:
+                self._generate(
+                    prompt, seed, height, width, num_frames, frame_rate, images, video_conditioning,
+                    output_path, skip_stage_2, use_lora_in_stage_2, resolution_factor,
+                    None, False, conditioning_mask_path, chunk_pixel_frames, nag,
+                    self._prepare_audio(conditioning_audio_path, Path(scratch), num_frames, frame_rate),
+                )
+            return
+        self._generate(
+            prompt, seed, height, width, num_frames, frame_rate, images, video_conditioning,
+            output_path, skip_stage_2, use_lora_in_stage_2, resolution_factor,
+            source_audio_path, mute_audio, conditioning_mask_path, chunk_pixel_frames, nag, None,
+        )
+
+    @staticmethod
+    def _prepare_audio(path: str, scratch: Path, num_frames: int, frame_rate: float) -> str:
+        """Stereo, and at least as long as the clip: the encoder takes two channels and the
+        library refuses audio that ends before the last latent frame."""
+        from inference.a2v_pipeline.a2v_audio import prepare_conditioning_audio
+
+        return prepare_conditioning_audio(path, scratch, min_duration=num_frames / frame_rate + 0.5)
+
+    def _generate(  # noqa: PLR0913
+        self,
+        prompt: str,
+        seed: int,
+        height: int,
+        width: int,
+        num_frames: int,
+        frame_rate: float,
+        images: list[ImageConditioningInput],
+        video_conditioning: list[tuple[str, float]],
+        output_path: str,
+        skip_stage_2: bool,
+        use_lora_in_stage_2: bool,
+        resolution_factor: float,
+        source_audio_path: str | None,
+        mute_audio: bool,
+        conditioning_mask_path: str | None,
+        chunk_pixel_frames: int | None,
+        nag: NagConfig | None,
+        conditioning_audio_path: str | None,
     ) -> None:
         if use_lora_in_stage_2:
             logger.warning("[ic-lora] use_lora_in_stage_2 is deprecated and ignored (LTXP-514)")
@@ -411,6 +465,7 @@ class LTXIcLoraPipeline:
                         conditioning_attention_mask=conditioning_attention_mask,
                         chunk_config=chunk_config,
                         nag=nag,
+                        conditioning_audio_path=conditioning_audio_path,
                     )
                     encode_result(
                         result,

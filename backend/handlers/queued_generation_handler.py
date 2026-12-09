@@ -857,6 +857,8 @@ class QueuedGenerationHandler:
     ) -> Generation:
         """Queue a run whose control clip the job makes. Its size and length come from the stored params."""
         self._require_local_generation_possible()
+        if isinstance(req, CreateIcLoraSheetRequest) and req.inputs.audio is not None:
+            self._require_audio_asset(req.inputs.audio.assetId, slot="audio")
         try:
             recipe, item, stored = resolve_synthesized_ic_lora_create(
                 recipe_id,

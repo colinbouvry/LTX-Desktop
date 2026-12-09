@@ -52,5 +52,6 @@ class IcLoraPipeline(Protocol):
         conditioning_mask_path: str | None = None,
         chunk_pixel_frames: int | None = None,
         nag: NagConfig | None = None,
+        conditioning_audio_path: str | None = None,
     ) -> None:
         ...

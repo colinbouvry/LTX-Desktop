@@ -50,8 +50,24 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
             raise CapabilityFailedError(
                 "image is not readable", code="INVALID_GENERATION_SPEC"
             ) from exc
+        audio_path = (
+            None
+            if inputs.audio is None
+            else require_existing_asset(
+                self._assets,
+                inputs.audio.assetId,
+                media_kind="audio",
+                unavailable="audio is no longer available",
+            ).path
+        )
         return SynthesizedJob(
-            self.generate_request(self._recipe, params, canvas, input_path=str(sheet)),
+            self.generate_request(
+                self._recipe,
+                params,
+                canvas,
+                input_path=str(sheet),
+                conditioning_audio_path=audio_path,
+            ),
             panel_paths=image_paths,
             control_path=sheet,
         )

@@ -7128,6 +7128,17 @@
             "title": "Cfg Guidance Scale",
             "type": "number"
           },
+          "conditioning_audio_path": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conditioning Audio Path"
+          },
           "conditioning_strength": {
             "anyOf": [
               {
@@ -8177,6 +8188,16 @@
       "IcLoraSheetInputs": {
         "additionalProperties": false,
         "properties": {
+          "audio": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/InputAssetRef"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "images": {
             "items": {
               "$ref": "#/components/schemas/InputAssetRef"

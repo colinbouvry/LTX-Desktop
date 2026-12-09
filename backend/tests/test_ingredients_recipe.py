@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import wave
 from pathlib import Path
 
 import imageio.v2 as imageio
@@ -10,6 +11,8 @@ import pytest
 from PIL import Image
 
 from api_types import (
+    AudioAssetMetadata,
+    AudioMeta,
     IcLoraGenerateCancelledResponse,
     IcLoraSynthesizedStoredParams,
     ImageAssetMetadata,
@@ -103,6 +106,15 @@ def _register_image(client, path: Path) -> str:
     return client.post("/api/assets", json={"path": str(path)}).json()["id"]
 
 
+def _wav(path: Path, seconds: float = 1.0, rate: int = 16000) -> Path:
+    with wave.open(str(path), "wb") as out:
+        out.setnchannels(1)
+        out.setsampwidth(2)
+        out.setframerate(rate)
+        out.writeframes(b"\x00\x00" * int(seconds * rate))
+    return path
+
+
 # --- the sheet ---------------------------------------------------------------------------
 
 
@@ -162,6 +174,28 @@ def test_create_stores_the_images_in_order_with_duration_aspect_and_loop_rate(
         "9:16",
         25,
     )
+
+
+def test_create_stores_the_lip_sync_audio_next_to_the_images(
+    client, test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    image = _register_image(client, _png(tmp_path / "a.png"))
+    speech = _register_image(client, _wav(tmp_path / "speech.wav"))
+    response = _create(client, {"images": [{"assetId": image}], "audio": {"assetId": speech}})
+    assert response.status_code == 200, response.text
+    assert response.json()["spec"]["inputs"]["audio"] == {"assetId": speech}
+
+
+def test_create_rejects_an_image_as_the_lip_sync_audio(
+    client, test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    image = _register_image(client, _png(tmp_path / "a.png"))
+    response = _create(client, {"images": [{"assetId": image}], "audio": {"assetId": image}})
+    assert response.status_code == 422, response.text
 
 
 @pytest.mark.parametrize("count", [0, 11])
@@ -264,6 +298,19 @@ def _image_asset(path: Path, asset_id: str) -> AssetRecord:
     )
 
 
+def _audio_asset(path: Path, asset_id: str) -> AssetRecord:
+    return AssetRecord(
+        id=asset_id,
+        media_kind="audio",
+        origin="uploaded",
+        path=str(path),
+        mime_type="audio/wav",
+        name=path.name,
+        metadata=AudioAssetMetadata(mediaType="audio", metadata=AudioMeta(durationMs=1000)),
+        created_at=0,
+    )
+
+
 class _Assets:
     def __init__(self, assets: list[AssetRecord]) -> None:
         self._assets = {asset.id: asset for asset in assets}
@@ -280,12 +327,18 @@ def _sheet_job(
     images: int = 1,
     newest_first: bool = False,
     model: str = "ltx-2.5-fast",
+    audio: Path | None = None,
 ) -> tuple[GenerationRecord, _Assets, tuple[OutputAllocation, ...]]:
     assets = [
         _image_asset(_png(tmp_path / f"p{index}.png", color=(40 * index + 10, 30, 30)), f"img{index}")
         for index in range(images)
     ]
     ordered = list(reversed(assets)) if newest_first else assets
+    inputs: dict[str, object] = {"images": [{"assetId": asset.id} for asset in ordered]}
+    extra: list[AssetRecord] = []
+    if audio is not None:
+        extra.append(_audio_asset(audio, "speech"))
+        inputs["audio"] = {"assetId": "speech"}
     params = IcLoraSynthesizedStoredParams(
         prompt="p",
         model=model,
@@ -303,7 +356,7 @@ def _sheet_job(
         status="running",
         spec={
             "params": params.model_dump(mode="json"),
-            "inputs": {"images": [{"assetId": asset.id} for asset in ordered]},
+            "inputs": inputs,
         },
         created_at=0,
         queued_at=0,
@@ -320,7 +373,7 @@ def _sheet_job(
             dest_path=str(in_flight / "out.mp4"),
         ),
     )
-    return generation, _Assets(assets), outputs
+    return generation, _Assets(assets + extra), outputs
 
 
 def test_run_builds_the_sheet_at_the_denoise_size_and_deletes_it(
@@ -350,6 +403,21 @@ def test_run_makes_the_chosen_duration_at_the_chosen_rate_not_the_catalog_defaul
     )
     executor.execute(generation, outputs, FakeJobSession())
     assert fake_services.ic_lora_pipeline.generate_calls[-1]["num_frames"] == compute_num_frames(12, 25)
+
+
+def test_run_hands_the_lip_sync_audio_to_the_pipeline_and_none_without_it(
+    test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    speech = _wav(tmp_path / "speech.wav")
+    for audio, expected in ((speech, str(speech)), (None, None)):
+        generation, assets, outputs = _sheet_job(tmp_path, duration=6, fps=24, audio=audio)
+        executor = IcLoraSheetRecipeExecutor(
+            test_state.ic_lora, assets, lambda: test_state.config.default_models_dir, recipe=IC_LORA_RECIPES["ingredients"]
+        )
+        executor.execute(generation, outputs, FakeJobSession())
+        assert fake_services.ic_lora_pipeline.generate_calls[-1]["conditioning_audio_path"] == expected
 
 
 # --- Enhance -----------------------------------------------------------------------------

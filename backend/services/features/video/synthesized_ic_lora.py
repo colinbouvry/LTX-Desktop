@@ -92,6 +92,7 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
         *,
         input_path: str | None = None,
         images: list[IcLoraImageInput] | None = None,
+        conditioning_audio_path: str | None = None,
     ) -> IcLoraGenerateRequest:
         """The generate request of this recipe. Create-time preflight and the executor both build it."""
         return IcLoraGenerateRequest(
@@ -113,6 +114,7 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
             loop_fps=int(params.fps) if cls.loops_control_file else None,
             loop_seconds=params.duration if cls.loops_control_file else None,
             images=images or [],
+            conditioning_audio_path=conditioning_audio_path,
         )
 
     @abstractmethod
