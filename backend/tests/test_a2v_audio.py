@@ -13,7 +13,7 @@ import pytest
 import torch
 from ltx_core.types import Audio
 
-from services.a2v_pipeline.a2v_audio import match_audio_channels
+from inference.a2v_pipeline.a2v_audio import match_audio_channels
 
 
 def _audio(channels: int, samples: int = 2400) -> Audio:
@@ -79,7 +79,7 @@ class TestPrepareConditioningAudio:
             return handle.getnchannels(), handle.getframerate(), handle.getnframes()
 
     def test_mono_becomes_dual_mono(self, tmp_path: Path):
-        from services.a2v_pipeline.a2v_audio import prepare_conditioning_audio
+        from inference.a2v_pipeline.a2v_audio import prepare_conditioning_audio
 
         source = tmp_path / "line.wav"
         self._write_wav(source, channels=1)
@@ -90,7 +90,7 @@ class TestPrepareConditioningAudio:
         assert self._describe(result) == (2, 24000, int(0.25 * 24000))
 
     def test_short_speech_is_padded_with_silence_to_the_clip_length(self, tmp_path: Path):
-        from services.a2v_pipeline.a2v_audio import prepare_conditioning_audio
+        from inference.a2v_pipeline.a2v_audio import prepare_conditioning_audio
 
         source = tmp_path / "short.wav"
         self._write_wav(source, channels=2, seconds=0.25)
@@ -104,7 +104,7 @@ class TestPrepareConditioningAudio:
         assert frames == 24000
 
     def test_stereo_long_enough_is_returned_untouched(self, tmp_path: Path):
-        from services.a2v_pipeline.a2v_audio import prepare_conditioning_audio
+        from inference.a2v_pipeline.a2v_audio import prepare_conditioning_audio
 
         source = tmp_path / "stereo.wav"
         self._write_wav(source, channels=2, seconds=1.0)
@@ -115,7 +115,7 @@ class TestPrepareConditioningAudio:
 
 class TestTrimAudioToClip:
     def test_padded_soundtrack_is_cut_to_the_clip(self):
-        from services.a2v_pipeline.a2v_audio import trim_audio_to_clip
+        from inference.a2v_pipeline.a2v_audio import trim_audio_to_clip
 
         # 8.54 s of audio for a 193-frame clip at 24 fps (8.04 s), as the padded copy is.
         audio = Audio(waveform=torch.zeros(2, int(8.54 * 24000)), sampling_rate=24000)
@@ -125,7 +125,7 @@ class TestTrimAudioToClip:
         assert trimmed.waveform.shape == (2, round(193 / 24.0 * 24000))
 
     def test_shorter_soundtrack_is_left_alone(self):
-        from services.a2v_pipeline.a2v_audio import trim_audio_to_clip
+        from inference.a2v_pipeline.a2v_audio import trim_audio_to_clip
 
         audio = Audio(waveform=torch.zeros(2, 24000), sampling_rate=24000)
 

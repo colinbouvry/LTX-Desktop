@@ -1,6 +1,6 @@
 """Measured IC-LoRA spatial envelope (LTX-2 1.3.0).
 
-NOT re-measured on 1.4.1. 1.4 moved the reference encode into the chunk flow, so re-run the
+NOT re-measured on 1.5.0 or 1.6.0. 1.4+ moved the reference encode into the chunk flow, so re-run the
 bump gate's IC-LoRA scenarios (``iclora_stage2_on``, ``iclora_day_to_night``) on CUDA and
 confirm these limits still hold before tightening or loosening them.
 
@@ -24,7 +24,7 @@ from pathlib import Path
 
 from api_types import TargetResolution
 from runtime_config.grid_fit import fit_in_box, grows_into_box
-from runtime_config.ic_lora_tiling import IcLoraTiling
+from inference.ic_lora_tiling import IcLoraTiling
 
 IC_LORA_SOURCE_TOO_LARGE = "IC_LORA_SOURCE_TOO_LARGE"
 IC_LORA_V1_ENVELOPE_MESSAGE = (

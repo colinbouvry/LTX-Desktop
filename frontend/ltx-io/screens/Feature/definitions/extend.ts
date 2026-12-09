@@ -4,11 +4,15 @@ import {
   withDefaultOffering,
   type OfferingId,
 } from "../../../../lib/video-generation-model-specs.ts";
+import { preflightCellStatus, riskOptionFields } from "../../../../lib/budget-risk.ts";
 import {
+  blockedOptionFields,
   findPreflightCell,
+  preflightEstimatedTimeText,
+  scopeToContextMode,
   preflightFallbackMessage,
-  preflightStatus,
 } from "../../../lib/editPreflight.ts";
+import { EXTEND_MODE_LABELS, isExtendMode } from "../../../lib/extendLabels.ts";
 import { roundDurationSeconds } from "../../../lib/roundDuration.ts";
 import { readGenerationParams } from "../../../lib/resultsFeedModel.ts";
 import {
@@ -22,6 +26,13 @@ import {
   type ValidationIssue,
 } from "../types.ts";
 import {
+  DEFAULT_EDIT_CONTEXT_MODE,
+  isEditContextMode,
+  type EditContextMode,
+} from "../../../lib/editContextMode.ts";
+import { EDIT_CONTEXT_MODE_OPTIONS, contextModeTooltip } from "./editContextMode.ts";
+import { negativePromptField } from "./negativePrompt.ts";
+import {
   capabilityModelOptions,
   editPreflightIssues,
   editResolutionFieldOptions,
@@ -30,6 +41,7 @@ import {
   type EditResolutionKey,
   hasAdvertisedCapability,
   normalizeEditResolution,
+  readNegativePrompt,
   readPrompt,
   readVideoGenerationInput,
   resolveCapableModel,
@@ -49,9 +61,11 @@ const EXTEND_MIN_DURATION_SECONDS = EXTEND_DURATION_PRESETS[0];
 export type ExtendSchema = {
   video: { kind: "video-asset"; value: AssetRef | null };
   prompt: { kind: "textarea" };
+  negativePrompt: { kind: "textarea" };
   model: { kind: "options"; value: OfferingId };
   resolution: { kind: "options"; value: EditResolutionKey };
   mode: { kind: "options"; value: ExtendMode };
+  contextMode: { kind: "options"; value: EditContextMode };
   duration: { kind: "options"; value: ExtendDuration };
 };
 
@@ -60,10 +74,12 @@ export type ExtendValues = FeatureValues<ExtendSchema>;
 export type ExtendContext = VideoInputContext;
 
 export const EXTEND_EXAMPLE_PROMPT = "The camera pulls back as the scene continues";
+export const EXTEND_EXAMPLE_NEGATIVE_PROMPT =
+  "zoom in, push forward, frozen frame, abrupt cut, seam jump, blurry background, flicker";
 
 const MODE_OPTIONS: FieldOption<ExtendMode>[] = [
-  { value: "start", label: "Before the clip" },
-  { value: "end", label: "After the clip" },
+  { value: "start", label: EXTEND_MODE_LABELS.start },
+  { value: "end", label: EXTEND_MODE_LABELS.end },
 ];
 
 const DURATION_OPTIONS: FieldOption<ExtendDuration>[] = EXTEND_DURATION_PRESETS.map(
@@ -73,15 +89,13 @@ const DURATION_OPTIONS: FieldOption<ExtendDuration>[] = EXTEND_DURATION_PRESETS.
 export const EXTEND_DEFAULTS: ExtendValues = {
   video: null,
   prompt: EXTEND_EXAMPLE_PROMPT,
+  negativePrompt: EXTEND_EXAMPLE_NEGATIVE_PROMPT,
   model: "ltx-2.5-fast",
   resolution: "original",
   mode: "end",
+  contextMode: DEFAULT_EDIT_CONTEXT_MODE,
   duration: 4,
 };
-
-function isExtendMode(value: unknown): value is ExtendMode {
-  return value === "start" || value === "end";
-}
 
 function isExtendDuration(value: unknown): value is ExtendDuration {
   return EXTEND_DURATION_PRESETS.some((preset) => preset === value);
@@ -122,9 +136,13 @@ export function fromGeneration(
   return {
     video: inputs.video,
     prompt: readPrompt(spec),
+    negativePrompt: readNegativePrompt(spec),
     model: restoreOfferingId(params.model, context.specs) ?? EXTEND_DEFAULTS.model,
     resolution: editResolutionKeyFromParams(params),
     mode: isExtendMode(params.mode) ? params.mode : EXTEND_DEFAULTS.mode,
+    contextMode: isEditContextMode(params.contextMode)
+      ? params.contextMode
+      : EXTEND_DEFAULTS.contextMode,
     duration: isExtendDuration(params.duration)
       ? params.duration
       : EXTEND_DEFAULTS.duration,
@@ -145,8 +163,9 @@ function videoLengthIssue(
 
 function preflightIssues(
   values: ExtendValues,
-  context: ExtendContext,
+  rawContext: ExtendContext,
 ): ValidationIssue[] {
+  const context = scopeToContextMode(values, rawContext);
   return editPreflightIssues({
     video: values.video,
     preflight: context.preflight,
@@ -194,9 +213,11 @@ export function toCreateBody(
     inputs: { video: { assetId: values.video.assetId } },
     params: {
       prompt: values.prompt.trim(),
+      negativePrompt: values.negativePrompt.trim(),
       model: values.model,
       duration: roundDurationSeconds(values.duration),
       mode: values.mode,
+      contextMode: values.contextMode,
       promptProvenance: "typed",
       ...editResolutionParam(values, context),
     },
@@ -217,8 +238,9 @@ function editResolutionParam(
 
 export function buildExtendForm(
   values: ExtendValues,
-  context: ExtendContext,
+  rawContext: ExtendContext,
 ): FeatureFormModel<ExtendSchema> {
+  const context = scopeToContextMode(values, rawContext);
   const resolutionOptions = editResolutionFieldOptions(
     context.videoWidth,
     context.videoHeight,
@@ -227,16 +249,18 @@ export function buildExtendForm(
     context.highResVideoToVideo,
   );
   const durationOptions = DURATION_OPTIONS.map((option) => {
-    const status = preflightStatus(
-      context.preflight,
+    const status = preflightCellStatus(
       findPreflightCell(context.preflight, values.resolution, option.value),
     );
-    if (status.status !== "blocked") return option;
-    return {
-      ...option,
-      disabledReason: preflightFallbackMessage(status),
-      ...(status.readout ? { budget: status.readout } : {}),
-    };
+    if (status.status === "clear") return option;
+    if (status.status === "warned") {
+      return {
+        ...option,
+        ...riskOptionFields(preflightFallbackMessage(status), undefined),
+        ...(status.readout ? { budget: status.readout } : {}),
+      };
+    }
+    return { ...option, ...blockedOptionFields(status) };
   });
   return {
     fields: [
@@ -253,6 +277,7 @@ export function buildExtendForm(
         dataKey: "prompt",
         placeholder: "Describe what should happen in the extension...",
       },
+      negativePromptField<ExtendSchema>(),
       {
         kind: "options",
         id: "duration",
@@ -266,6 +291,14 @@ export function buildExtendForm(
         label: "Add frames",
         dataKey: "mode",
         options: MODE_OPTIONS,
+      },
+      {
+        kind: "options",
+        id: "contextMode",
+        label: "Context",
+        dataKey: "contextMode",
+        tooltip: contextModeTooltip("next to the new part"),
+        options: EDIT_CONTEXT_MODE_OPTIONS,
       },
       ...(resolutionOptions.length > 0
         ? [
@@ -288,6 +321,14 @@ export function buildExtendForm(
         options: extendModelOptions(context.specs),
       },
     ],
+    estimatedTimeText:
+      values.video == null
+        ? null
+        : preflightEstimatedTimeText(
+            context.preflight,
+            values.resolution,
+            values.duration,
+          ),
   };
 }
 
@@ -304,14 +345,12 @@ function resolvePreflightDuration(
   context: ExtendContext,
 ): ExtendDuration {
   if (context.preflight == null) return current;
-  const currentStatus = preflightStatus(
-    context.preflight,
+  const currentStatus = preflightCellStatus(
     findPreflightCell(context.preflight, resolution, current),
   );
   if (currentStatus.status !== "blocked") return current;
   const passing = EXTEND_DURATION_PRESETS.filter((preset) => {
-    const candidate = preflightStatus(
-      context.preflight,
+    const candidate = preflightCellStatus(
       findPreflightCell(context.preflight, resolution, preset),
     );
     return candidate.status !== "blocked";
@@ -321,8 +360,9 @@ function resolvePreflightDuration(
 
 export function normalizeExtend(
   values: ExtendValues,
-  context: ExtendContext,
+  rawContext: ExtendContext,
 ): ExtendValues {
+  const context = scopeToContextMode(values, rawContext);
   const model = resolveExtendModel(values.model, context);
   const resolution = resolvePreflightResolution(
     normalizeEditResolution(

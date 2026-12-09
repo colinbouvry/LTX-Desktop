@@ -18,8 +18,8 @@ from typing import TYPE_CHECKING, ClassVar, Literal
 
 import torch
 
-from services.ltx_pipeline_common import build_model_paths
-from services.patches import sage_attention_gate
+from inference.common import build_model_paths
+from inference.patches import sage_attention_gate
 
 logger = logging.getLogger(__name__)
 

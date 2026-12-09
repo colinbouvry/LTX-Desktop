@@ -41,6 +41,8 @@ extraResources:
       - "**/*.sql"
       - pyproject.toml
       - runtime_config/lora_catalog.json
+      # inference/ic_lora_tiling.py reads this at import. The *.py filter does not ship it.
+      - inference/ic-lora-tiling-controls.json
       - "!**/__pycache__/**"
       - "!**/*.pyc"
       - "!.venv/**"

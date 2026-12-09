@@ -7,6 +7,7 @@ import { resolveFeatureSeedValues } from "../types.ts";
 import { specFixture, specFixtureBothOfferings } from "./specFixture.ts";
 import {
   EXTEND_DEFAULTS,
+  EXTEND_EXAMPLE_NEGATIVE_PROMPT,
   EXTEND_EXAMPLE_PROMPT,
   extendDefinition,
   fromGeneration,
@@ -202,12 +203,27 @@ describe("extend definition", () => {
       inputs: { video: { assetId: "video-1" } },
       params: {
         prompt: EXTEND_EXAMPLE_PROMPT,
+        negativePrompt: EXTEND_EXAMPLE_NEGATIVE_PROMPT,
         model: "ltx-2.5-fast",
         duration: 8,
         mode: "start",
+        contextMode: "long",
         promptProvenance: "typed",
       },
     });
+  });
+
+  it("sends and restores the Short context mode", () => {
+    const body = toCreateBody(values({ contextMode: "short" }));
+    assert.equal(body.params.contextMode, "short");
+    const restored = fromGeneration(
+      {
+        params: { prompt: "continue", model: "ltx-2.5-fast", duration: 6, mode: "end", contextMode: "short" },
+        inputs: { video: { assetId: "clip-9" } },
+      },
+      context(),
+    );
+    assert.equal(restored?.contextMode, "short");
   });
 
   it("rounds duration to one decimal on create", () => {
@@ -222,6 +238,7 @@ describe("extend definition", () => {
       {
         params: {
           prompt: "continue",
+          negativePrompt: "seam jump",
           model: "ltx-2.5-fast",
           duration: 6,
           mode: "start",
@@ -233,9 +250,11 @@ describe("extend definition", () => {
     assert.deepEqual(restored, {
       video: { assetId: "clip-9" },
       prompt: "continue",
+      negativePrompt: "seam jump",
       model: "ltx-2.5-fast",
       resolution: "original",
       mode: "start",
+      contextMode: "long",
       duration: 6,
     });
   });
@@ -311,11 +330,11 @@ describe("extend preflight", () => {
 
   function preflight(
     cells: EditPreflightState["response"]["cells"],
-    budgetMode: "standard" | "reckless" = "standard",
   ): EditPreflightState {
     return {
       assetId: "video-1",
-      response: { source, resolutions: [], cells, budgetMode },
+      contextMode: "long",
+      response: { source, resolutions: [], cells, budgetMode: "brave" },
     };
   }
 
@@ -412,17 +431,14 @@ describe("extend preflight", () => {
     assert.equal(unknown.duration, 12);
   });
 
-  it("does not snap a reckless over-budget preset off the selection", () => {
-    const state = preflight(
-      [
-        cell("original", 4, true),
-        cell("original", 6, true),
-        cell("original", 8, false, "over budget", "over"),
-        cell("original", 10, false, "no pipeline"),
-        cell("original", 12, false, "no pipeline"),
-      ],
-      "reckless",
-    );
+  it("does not snap an admitted Brave bet off the selection", () => {
+    const state = preflight([
+      cell("original", 4, true),
+      cell("original", 6, true),
+      cell("original", 8, true, "over budget", "over"),
+      cell("original", 10, false, "no pipeline"),
+      cell("original", 12, false, "no pipeline"),
+    ]);
     const kept = extendDefinition.normalize(
       values({ resolution: "original", duration: 8 }),
       context({ ...dims, preflight: state }),
@@ -435,5 +451,26 @@ describe("extend preflight", () => {
       context({ ...dims, preflight: state }),
     );
     assert.equal(snapped.duration, 8);
+  });
+
+  it("ignores verdicts priced at the other context mode", () => {
+    // Long tops out at 6s here; Short would allow the longer extension.
+    const longPriced = preflight([
+      cell("720p", 4, true),
+      cell("720p", 6, true),
+      cell("720p", 8, false, "too long"),
+      cell("720p", 10, false, "too long"),
+      cell("720p", 12, false, "too long"),
+    ]);
+    const short = extendDefinition.normalize(
+      values({ resolution: "720p", duration: 12, contextMode: "short" }),
+      context({ ...dims, preflight: longPriced }),
+    );
+    assert.equal(short.duration, 12);
+    const long = extendDefinition.normalize(
+      values({ resolution: "720p", duration: 12, contextMode: "long" }),
+      context({ ...dims, preflight: longPriced }),
+    );
+    assert.equal(long.duration, 6);
   });
 });

@@ -4,6 +4,10 @@ import {
   withDefaultOffering,
   type OfferingId,
 } from "../../../../lib/video-generation-model-specs.ts";
+import {
+  preflightEstimatedTimeText,
+  scopeToContextMode,
+} from "../../../lib/editPreflight.ts";
 import { roundDurationSeconds } from "../../../lib/roundDuration.ts";
 import { readGenerationParams } from "../../../lib/resultsFeedModel.ts";
 import {
@@ -17,6 +21,13 @@ import {
   type ValidationIssue,
 } from "../types.ts";
 import {
+  DEFAULT_EDIT_CONTEXT_MODE,
+  isEditContextMode,
+  type EditContextMode,
+} from "../../../lib/editContextMode.ts";
+import { EDIT_CONTEXT_MODE_OPTIONS, contextModeTooltip } from "./editContextMode.ts";
+import { negativePromptField } from "./negativePrompt.ts";
+import {
   capabilityModelOptions,
   editPreflightIssues,
   editResolutionFieldOptions,
@@ -25,6 +36,7 @@ import {
   type EditResolutionKey,
   hasAdvertisedCapability,
   normalizeEditResolution,
+  readNegativePrompt,
   readPrompt,
   readVideoGenerationInput,
   resolveCapableModel,
@@ -42,8 +54,10 @@ const RETAKE_CREATE_MODE = "replace_audio_and_video" as const;
 export type RetakeSchema = {
   video: { kind: "video-asset"; value: AssetRef | null };
   prompt: { kind: "textarea" };
+  negativePrompt: { kind: "textarea" };
   model: { kind: "options"; value: OfferingId };
   resolution: { kind: "options"; value: EditResolutionKey };
+  contextMode: { kind: "options"; value: EditContextMode };
   startTime: { kind: "slider"; value: number };
   duration: { kind: "slider"; value: number };
 };
@@ -60,6 +74,8 @@ export const RETAKE_EXAMPLE_START_SECONDS = 5;
 export const RETAKE_EXAMPLE_DURATION_SECONDS = 3;
 export const RETAKE_EXAMPLE_PROMPT =
   "The woman turns her back to the camera and slowly walks away, her face showing a worried expression.";
+export const RETAKE_EXAMPLE_NEGATIVE_PROMPT =
+  "smiling, laughing, facing camera, walking forward, abrupt cut, seam jump, warped face, flicker";
 export const RETAKE_RANGE_LABEL = "Select the part you want to fix";
 export const RETAKE_VIDEO_RANGE = {
   startDataKey: "startTime",
@@ -72,8 +88,10 @@ export const RETAKE_VIDEO_RANGE = {
 export const RETAKE_DEFAULTS: RetakeValues = {
   video: null,
   prompt: RETAKE_EXAMPLE_PROMPT,
+  negativePrompt: RETAKE_EXAMPLE_NEGATIVE_PROMPT,
   model: "ltx-2.5-fast",
   resolution: "original",
+  contextMode: DEFAULT_EDIT_CONTEXT_MODE,
   startTime: RETAKE_EXAMPLE_START_SECONDS,
   duration: RETAKE_EXAMPLE_DURATION_SECONDS,
 };
@@ -144,8 +162,12 @@ export function fromGeneration(
   return {
     video: inputs.video,
     prompt: readPrompt(spec),
+    negativePrompt: readNegativePrompt(spec),
     model: restoreOfferingId(params.model, context.specs) ?? RETAKE_DEFAULTS.model,
     resolution: editResolutionKeyFromParams(params),
+    contextMode: isEditContextMode(params.contextMode)
+      ? params.contextMode
+      : RETAKE_DEFAULTS.contextMode,
     startTime:
       typeof params.startTime === "number" ? params.startTime : RETAKE_DEFAULTS.startTime,
     duration:
@@ -184,8 +206,9 @@ function videoLengthIssue(
 
 function preflightIssues(
   values: RetakeValues,
-  context: RetakeContext,
+  rawContext: RetakeContext,
 ): ValidationIssue[] {
+  const context = scopeToContextMode(values, rawContext);
   return editPreflightIssues({
     video: values.video,
     preflight: context.preflight,
@@ -234,10 +257,12 @@ export function toCreateBody(
     inputs: { video: { assetId: values.video.assetId } },
     params: {
       prompt: values.prompt.trim(),
+      negativePrompt: values.negativePrompt.trim(),
       model: values.model,
       startTime: wire.startTime,
       duration: wire.duration,
       mode: RETAKE_CREATE_MODE,
+      contextMode: values.contextMode,
       promptProvenance: "typed",
       ...editResolutionParam(values, context),
     },
@@ -257,9 +282,10 @@ function editResolutionParam(
 }
 
 export function buildRetakeForm(
-  _values: RetakeValues,
-  context: RetakeContext,
+  values: RetakeValues,
+  rawContext: RetakeContext,
 ): FeatureFormModel<RetakeSchema> {
+  const context = scopeToContextMode(values, rawContext);
   const resolutionOptions = editResolutionFieldOptions(
     context.videoWidth,
     context.videoHeight,
@@ -282,6 +308,15 @@ export function buildRetakeForm(
         dataKey: "prompt",
         placeholder: "Describe what should change in this region...",
       },
+      negativePromptField<RetakeSchema>(),
+      {
+        kind: "options",
+        id: "contextMode",
+        label: "Context",
+        dataKey: "contextMode",
+        tooltip: contextModeTooltip("on each side of the selection"),
+        options: EDIT_CONTEXT_MODE_OPTIONS,
+      },
       ...(resolutionOptions.length > 0
         ? [
             {
@@ -303,6 +338,14 @@ export function buildRetakeForm(
         options: retakeModelOptions(context.specs),
       },
     ],
+    estimatedTimeText:
+      values.video == null
+        ? null
+        : preflightEstimatedTimeText(
+            context.preflight,
+            values.resolution,
+            retakeWireValues(values).duration,
+          ),
   };
 }
 

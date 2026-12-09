@@ -6,7 +6,9 @@ import {
   HOME_FEATURE_SECTIONS,
   HOME_FEATURES,
   isHomeFeatureId,
+  isHomeFeatureOffered,
   matchHomeFeature,
+  offeredHomeFeatureSections,
 } from './home-features.ts'
 import { IC_LORA_RECIPES } from './ic-lora-recipes.ts'
 import { LORA_RECIPE_HOME_FEATURES } from './lora-recipes.ts'
@@ -112,7 +114,7 @@ describe('home feature registry', () => {
     const icLoraIds = IC_LORA_RECIPES.map((recipe) => recipe.id)
     assert.deepEqual(
       HOME_FEATURES.map((feature) => feature.id),
-      ['text-to-video', 'image-to-video', 'audio-to-video', 'retake', 'extend', ...icLoraIds, ...recipeIds],
+      ['text-to-video', 'image-to-video', 'keyframes', 'audio-to-video', 'retake', 'extend', ...icLoraIds, ...recipeIds, 'custom-lora'],
     )
     assert.ok(isHomeFeatureId('cozy-felt'))
     assert.ok(isHomeFeatureId('dolly-in'))
@@ -148,7 +150,7 @@ describe('home feature sections', () => {
         section.features.map((feature) => feature.id),
       ]),
       [
-        ['Workflows', ['text-to-video', 'image-to-video', 'audio-to-video']],
+        ['Workflows', ['text-to-video', 'image-to-video', 'keyframes', 'audio-to-video']],
         ['VFX', ['alpha-gen', 'layout-to-render', 'restore', 'motion-track', 'video-guide']],
         [
           'Post production',
@@ -167,5 +169,14 @@ describe('home feature sections', () => {
         ['Marketing', ['ingredients']],
       ],
     )
+  })
+})
+
+describe('offered Home features', () => {
+  it('lists Keyframes for everyone, and never lists Add custom LoRA', () => {
+    assert.equal(isHomeFeatureOffered('keyframes'), true)
+    assert.equal(isHomeFeatureOffered('custom-lora'), false)
+    const workflows = offeredHomeFeatureSections().find((section) => section.id === 'workflows')
+    assert.ok(workflows?.features.some((feature) => feature.id === 'keyframes'))
   })
 })

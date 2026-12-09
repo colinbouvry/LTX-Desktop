@@ -82,7 +82,7 @@ Key patterns:
 - Python 3.13+ (per `.python-version`), managed with `uv`
 - Pyright strict mode (`backend/pyrightconfig.json`)
 - Dependencies in `backend/pyproject.toml`
-- Bumping `ltx-core` / `ltx-pipelines`: re-verify every `services.patches` import in `backend/ltx2_server.py` (private upstream monkey-patches). Drop a patch only if upstream now includes the fix.
+- Bumping `ltx-core` / `ltx-pipelines`: re-verify every CUDA patch in `backend/inference/patches/` (imported from `backend/inference/apply_patches.py`), plus the Darwin leftovers in `backend/services/patches/` (imported from `backend/ltx2_server.py`). These are private upstream monkey-patches. Drop a patch only if upstream now includes the fix.
 
 ## Key File Locations
 
@@ -98,6 +98,9 @@ Budget constants in `backend/runtime_config/` cite internal measurement run keys
 Budget comments explain why, not what was measured: mechanism, failure mode,
 and what breaks if the constant changes. No run keys, brackets, or fit math in
 code prose — those live behind the Evidence links and in the budgets ledger.
+What each machine runs, for users, is `docs/hardware-compatibility.md`; when a
+budget change moves what a card or Mac offers, update its tables in the same change
+and regenerate `docs/local-compat-matrix.md` (never hand-edit it).
 
 ## Tests
 

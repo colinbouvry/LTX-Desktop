@@ -18,7 +18,7 @@ from api_types import (
     LoraEntry,
     parse_lora_catalog,
 )
-from frame_math import compute_num_frames
+from inference.frame_math import compute_num_frames
 from handlers.base import resolve_models_dir
 from runtime_config.ltx_capabilities import budget_pixels, local_caps
 from runtime_config.model_download_specs import resolve_ic_lora_path
@@ -26,9 +26,11 @@ from services.features.ic_lora_recipes import CAMERA_LOCK_PROMPT_TEMPLATE, IC_LO
 from services.features.video.ic_lora_track_recipe import IcLoraTrackRecipeExecutor
 from services.features.video.job_common import resolve_job_local_model_id
 from services.features.video.motion_path import positions, render_motion_track
-from services.generation_interrupt import GenerationCancelledError
+from inference.interrupt import GenerationCancelledError
 from services.generation_queue.types import OutputAllocation, OutputPlan
-from services.records import AssetRecord, CapabilityFailedError, GenerationRecord
+from tests.fakes.generation import FakeJobSession
+from inference.errors import CapabilityFailedError
+from services.records import AssetRecord, GenerationRecord
 from tests.lora_catalog_helpers import download_spec
 
 _WEIGHTS = "motion-track.safetensors"
@@ -283,7 +285,7 @@ def test_run_sends_the_camera_locked_scene_without_a_rewrite_and_the_clip_at_the
     executor = IcLoraTrackRecipeExecutor(
         test_state.ic_lora, assets, lambda: models_dir, recipe=IC_LORA_RECIPES["motion-track"]
     )
-    executor.execute(generation, outputs)
+    executor.execute(generation, outputs, FakeJobSession())
 
     expected_prompt = CAMERA_LOCK_PROMPT_TEMPLATE.replace("{prompt}", "the frog conducts")
     assert fake_services.ic_lora_pipeline.generate_calls[-1]["prompt"] == expected_prompt
@@ -294,7 +296,7 @@ def test_run_sends_the_camera_locked_scene_without_a_rewrite_and_the_clip_at_the
     with pytest.raises(GenerationCancelledError):
         IcLoraTrackRecipeExecutor(
             recorder, assets, lambda: models_dir, recipe=IC_LORA_RECIPES["motion-track"]
-        ).execute(generation, outputs)
+        ).execute(generation, outputs, FakeJobSession())
     request = recorder.request
     assert getattr(request, "prompt") == expected_prompt
     assert getattr(request, "prompt_provenance") == "typed"
@@ -321,7 +323,7 @@ def test_run_deletes_the_control_clip_when_the_run_is_cancelled_or_fails(
         recorder, assets, lambda: models_dir, recipe=IC_LORA_RECIPES["motion-track"]
     )
     with pytest.raises(RuntimeError if fail else GenerationCancelledError):
-        executor.execute(generation, outputs)
+        executor.execute(generation, outputs, FakeJobSession())
     assert recorder.clip_path is not None and not recorder.clip_path.exists()
 
 
@@ -335,7 +337,7 @@ def test_a_stored_high_res_spec_fails_without_the_recipe_slug_in_the_message(
         _ClipRecorder(), assets, lambda: models_dir, recipe=IC_LORA_RECIPES["motion-track"]
     )
     with pytest.raises(CapabilityFailedError) as raised:
-        executor.execute(generation, outputs)
+        executor.execute(generation, outputs, FakeJobSession())
     assert "cannot render above 1080p" in str(raised.value)
     assert "motion-track" not in str(raised.value)
 

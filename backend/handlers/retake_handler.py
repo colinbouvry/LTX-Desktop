@@ -34,8 +34,8 @@ from handlers.video_resolution import (
 from runtime_config.ltx_capabilities import local_caps, supports
 from runtime_config.model_download_specs import resolve_active_ltx_model_id
 from runtime_config.runtime_config import RuntimeConfig
-from services.generation_interrupt import GenerationCancelledError, is_cancel_exception
-from services.retake_pipeline.retake_mode import (
+from inference.interrupt import GenerationCancelledError, is_cancel_exception
+from inference.retake_pipeline.retake_mode import (
     InvalidRetakeModeError,
     resolve_retake_mode,
 )
@@ -227,13 +227,13 @@ class RetakeHandler(StateHandlerBase):
             )
 
             try:
-                pipeline_state = self._pipelines.load_retake_pipeline(
+                pipeline_state, ran = self._pipelines.load_retake_pipeline(
                     distilled=True,
                     width=target_width,
                     height=target_height,
                     frames=target_frames,
                 )
-                self._generation.start_generation(generation_id)
+                self._generation.start_generation(generation_id, ran=ran)
                 self._generation.update_progress("loading_model", 5, 0, 1)
                 self._generation.update_progress("inference", 15, 0, 1)
 
@@ -265,7 +265,7 @@ class RetakeHandler(StateHandlerBase):
                     raise GenerationCancelledError()
 
                 self._generation.update_progress("complete", 100, 1, 1)
-                self._generation.complete_generation(str(output_path))
+                self._generation.complete_generation(str(output_path), ran=ran)
                 return RetakeVideoResponse(status="complete", video_path=str(output_path))
             except HTTPError:
                 self._generation.fail_generation("Retake generation failed")

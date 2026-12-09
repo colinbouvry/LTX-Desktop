@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import threading
 
-from services.patches import sage_attention_gate
+from inference.patches import sage_attention_gate
 
 
 class TestSageAttentionGate:

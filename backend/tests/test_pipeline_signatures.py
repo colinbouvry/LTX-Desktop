@@ -12,12 +12,12 @@ from typing import Any
 
 import pytest
 
-from services.a2v_pipeline.a2v_pipeline import A2VPipeline
-from services.a2v_pipeline.ltx_a2v_pipeline import LTXa2vPipeline
-from services.a2v_pipeline.ltx_quality_a2v_pipeline import LTXQualityA2VPipeline
-from services.fast_video_pipeline.fast_video_pipeline import FastVideoPipeline
-from services.fast_video_pipeline.ltx_fast_video_pipeline import LTXFastVideoPipeline
-from services.fast_video_pipeline.ltx_quality_video_pipeline import LTXQualityVideoPipeline
+from inference.a2v_pipeline.a2v_pipeline import A2VPipeline
+from inference.a2v_pipeline.ltx_a2v_pipeline import LTXa2vPipeline
+from inference.a2v_pipeline.ltx_quality_a2v_pipeline import LTXQualityA2VPipeline
+from inference.fast_video_pipeline.fast_video_pipeline import FastVideoPipeline
+from inference.fast_video_pipeline.ltx_fast_video_pipeline import LTXFastVideoPipeline
+from inference.fast_video_pipeline.ltx_quality_video_pipeline import LTXQualityVideoPipeline
 from services.hdr_pipeline.hdr_pipeline import HdrPipeline
 from services.hdr_pipeline.ltx_hdr_pipeline import LTXHdrPipeline
 

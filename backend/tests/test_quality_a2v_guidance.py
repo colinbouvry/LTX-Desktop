@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from ltx_core.components.guiders import MultiModalGuiderParams
 
-from services.a2v_pipeline.ltx_quality_a2v_pipeline import A2V_MODALITY_SCALE, a2v_video_guider_params
+from inference.a2v_pipeline.ltx_quality_a2v_pipeline import A2V_MODALITY_SCALE, a2v_video_guider_params
 
 
 def test_modality_scale_is_the_frozen_audio_value_not_the_text_to_video_default():
