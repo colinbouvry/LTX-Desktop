@@ -38,6 +38,16 @@ import { negativePromptField, swapDemoNegative } from "./negativePrompt.ts";
 import { readAssetRef, readGenerationInputs } from "./videoFeature.ts";
 
 type CreateIcLoraSheetRequest = components["schemas"]["CreateIcLoraSheetRequest"];
+type IcLoraLipSyncModel = "fast" | "pro";
+
+/** Why Pro lip sync cannot run with these settings, or null when it can. */
+function proLipSyncBlocker(values: { model: string; resolution: string }): string | null {
+  if (values.model !== "ltx-2.5-fast") return "Pro lip sync needs LTX 2.5.";
+  if (values.resolution === "270p" || values.resolution === "360p") {
+    return "Pro needs 540p or higher.";
+  }
+  return null;
+}
 
 export type IcLoraSheetSchema = {
   images: { kind: "image-assets"; value: AssetRef[] };
@@ -46,6 +56,8 @@ export type IcLoraSheetSchema = {
    * replaces the audio mode. Not named ``audio``: the memory meter reads that as a flag.
    */
   voice: { kind: "audio-asset"; value: AssetRef | null };
+  /** The model of the voice step. The face step always runs fast, the only IC-LoRA model. */
+  lipSyncModel: { kind: "options"; value: IcLoraLipSyncModel };
   prompt: { kind: "textarea" };
   negativePrompt: { kind: "textarea" };
   model: { kind: "options"; value: OfferingId };
@@ -75,6 +87,7 @@ function defaultsFor(
   return {
     images: [],
     voice: null,
+    lipSyncModel: "fast",
     prompt: recipe.demoPrompt,
     negativePrompt: recipe.demoNegativePrompt || settings?.default_negative_prompt || "",
     model: "ltx-2.5-fast",
@@ -115,6 +128,7 @@ export function createIcLoraSheetDefinition(
     return {
       images,
       voice: readGenerationInputs(spec, "audio")?.audio ?? null,
+      lipSyncModel: params.lipSyncModel === "pro" ? "pro" : "fast",
       aspectRatio: isVideoGenerationAspectRatio(params.aspectRatio)
         ? params.aspectRatio
         : defaults.aspectRatio,
@@ -172,6 +186,8 @@ export function createIcLoraSheetDefinition(
         fps: values.fps,
         audioMode: values.audioMode,
         scale: values.loraStrength,
+        // Read only by a voiced run. Without a voice it stays the default.
+        lipSyncModel: values.voice ? values.lipSyncModel : "fast",
         ...(variantId ? { variantId } : {}),
         promptProvenance: "typed",
       },
@@ -207,6 +223,32 @@ export function createIcLoraSheetDefinition(
           label: "Voice for lip sync (optional)",
           dataKey: "voice",
         },
+        ...(values.voice
+          ? [
+              {
+                kind: "options" as const,
+                id: "lipSyncModel",
+                label: "Lip sync model",
+                tooltip:
+                  "The face always comes from the fast model. Pro makes the speaking clip sharper but slower.",
+                dataKey: "lipSyncModel" as const,
+                options: [
+                  { value: "fast" as const, label: "LTX 2.5 Fast" },
+                  {
+                    value: "pro" as const,
+                    label: "LTX 2.5 Pro",
+                    ...(proLipSyncBlocker(values)
+                      ? { disabledReason: proLipSyncBlocker(values) ?? undefined }
+                      : {
+                          warning:
+                            "Slower than Fast. Pro has no measured memory profile yet, so this runs untested and may run out of memory.",
+                          warningTone: "risk" as const,
+                        }),
+                  },
+                ],
+              },
+            ]
+          : []),
         aspectRatio,
         ...tail,
       ],
@@ -217,7 +259,7 @@ export function createIcLoraSheetDefinition(
   }
 
   function seedValues(context: IcLoraSheetContext): IcLoraSheetValues {
-    return { ...withDefaultOffering(context.specs, defaults), images: context.seed ?? [], voice: null };
+    return { ...withDefaultOffering(context.specs, defaults), images: context.seed ?? [], voice: null, lipSyncModel: "fast" };
   }
 
   return {

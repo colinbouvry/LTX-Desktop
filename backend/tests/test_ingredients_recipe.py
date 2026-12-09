@@ -214,6 +214,37 @@ def test_create_refuses_a_voice_too_short_for_the_lip_sync_step(
     assert response.status_code == 422, response.text
 
 
+@pytest.mark.parametrize(
+    ("install_pro", "resolution", "status"),
+    [(True, "540p", 200), (True, "360p", 422), (False, "540p", 409)],
+)
+def test_create_takes_pro_lip_sync_only_at_540p_and_up_with_pro_installed(
+    client,
+    test_state,
+    fake_services,
+    create_fake_model_files,
+    tmp_path: Path,
+    install_pro: bool,
+    resolution: str,
+    status: int,
+) -> None:
+    create_fake_model_files()
+    if install_pro:
+        create_fake_model_files(model_id="ltx-2.5-22b-dev")
+    _install_ingredients(fake_services, test_state)
+    image = _register_image(client, _png(tmp_path / "a.png"))
+    speech = _register_image(client, _wav(tmp_path / "speech.wav"))
+    response = _create(
+        client,
+        {"images": [{"assetId": image}], "audio": {"assetId": speech}},
+        lipSyncModel="pro",
+        resolution=resolution,
+    )
+    assert response.status_code == status, response.text
+    if status == 200:
+        assert response.json()["spec"]["params"]["lipSyncModel"] == "pro"
+
+
 @pytest.mark.parametrize("count", [0, 11])
 def test_create_rejects_an_image_list_outside_1_to_10(
     client, test_state, fake_services, create_fake_model_files, tmp_path: Path, count: int
@@ -344,6 +375,7 @@ def _sheet_job(
     newest_first: bool = False,
     model: str = "ltx-2.5-fast",
     audio: Path | None = None,
+    lip_sync_model: str = "fast",
 ) -> tuple[GenerationRecord, _Assets, tuple[OutputAllocation, ...]]:
     assets = [
         _image_asset(_png(tmp_path / f"p{index}.png", color=(40 * index + 10, 30, 30)), f"img{index}")
@@ -364,6 +396,7 @@ def _sheet_job(
         duration=duration,
         fps=fps,
         loras=[LoraEntry(ref="", scale=1.35, catalogId="ingredients")],
+        lipSyncModel=lip_sync_model,
     )
     generation = GenerationRecord(
         id="gen",
@@ -459,6 +492,34 @@ def test_a_voiced_run_makes_a_short_silent_face_clip_then_lip_syncs_a_still_of_i
     # The intermediate clip and still are gone. The output is the lip-synced clip.
     assert not video.exists() and not still.exists()
     assert not Path(f"{video}.gen.json").exists()
+
+
+@pytest.mark.parametrize(("lip_sync_model", "checkpoint"), [("fast", "distilled"), ("pro", "dev")])
+def test_the_voice_step_runs_the_chosen_model_and_the_face_step_stays_fast(
+    test_state,
+    fake_services,
+    create_fake_model_files,
+    tmp_path: Path,
+    lip_sync_model: str,
+    checkpoint: str,
+) -> None:
+    create_fake_model_files()
+    create_fake_model_files(model_id="ltx-2.5-22b-dev")
+    _install_ingredients(fake_services, test_state)
+    generation, assets, outputs = _sheet_job(
+        tmp_path, duration=8, fps=24, audio=_wav(tmp_path / "speech.wav"), lip_sync_model=lip_sync_model
+    )
+    executor = IcLoraSheetRecipeExecutor(
+        test_state.ic_lora,
+        assets,
+        lambda: test_state.config.default_models_dir,
+        recipe=IC_LORA_RECIPES["ingredients"],
+        video_generation=test_state.video_generation,
+        extract_still=lambda _video, still, _at: _png(still) and None,
+    )
+    executor.execute(generation, outputs, FakeJobSession())
+    assert "distilled" in Path(fake_services.ic_lora_pipeline.last_checkpoint_path or "").name
+    assert checkpoint in Path(fake_services.a2v_pipeline.create_checkpoints[-1]).name
 
 
 def test_a_run_without_a_voice_never_touches_audio_to_video(

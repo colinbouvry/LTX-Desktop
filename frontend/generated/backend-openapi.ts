@@ -4724,6 +4724,12 @@ export interface components {
             /** Fps */
             fps?: number | null;
             /**
+             * Lipsyncmodel
+             * @default fast
+             * @enum {string}
+             */
+            lipSyncModel: "fast" | "pro";
+            /**
              * Model
              * @enum {string}
              */

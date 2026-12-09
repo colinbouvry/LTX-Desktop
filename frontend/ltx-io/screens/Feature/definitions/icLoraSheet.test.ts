@@ -60,6 +60,41 @@ describe("ingredients definition", () => {
     assert.deepEqual(restored?.voice, audio);
   });
 
+  it("sends the chosen lip sync model only with a voice, and restores it on reuse", () => {
+    const withVoice = definition.toCreateBody(
+      { ...definition.defaults, images, voice: { assetId: "speech" }, lipSyncModel: "pro" },
+      context,
+    );
+    assert.equal(withVoice.params.lipSyncModel, "pro");
+    const withoutVoice = definition.toCreateBody(
+      { ...definition.defaults, images, lipSyncModel: "pro" },
+      context,
+    );
+    assert.equal(withoutVoice.params.lipSyncModel, "fast");
+    const restored = definition.fromGeneration(
+      {
+        params: { prompt: "p", model: "ltx-2.5-fast", aspectRatio: "16:9", resolution: "540p", lipSyncModel: "pro" },
+        inputs: { images, audio: { assetId: "speech" } },
+      },
+      context,
+    );
+    assert.equal(restored?.lipSyncModel, "pro");
+  });
+
+  it("shows the lip sync model only with a voice, and blocks Pro below 540p", () => {
+    const fieldIds = (values: typeof definition.defaults) =>
+      definition.form(values, context).fields.map((field) => field.id);
+    assert.ok(!fieldIds({ ...definition.defaults, images }).includes("lipSyncModel"));
+    const voiced = { ...definition.defaults, images, voice: { assetId: "speech" } };
+    assert.ok(fieldIds(voiced).includes("lipSyncModel"));
+    const field = definition
+      .form({ ...voiced, resolution: "360p" }, context)
+      .fields.find((candidate) => candidate.id === "lipSyncModel");
+    assert.ok(field && field.kind === "options");
+    const pro = field.options.find((option) => option.value === "pro");
+    assert.equal(pro?.disabledReason, "Pro needs 540p or higher.");
+  });
+
   it("restores no audio from a run made without one", () => {
     const restored = definition.fromGeneration(
       {

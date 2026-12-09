@@ -18,9 +18,12 @@ from api_types import (
     CreateAudioToVideoParams,
     IcLoraSheetInputs,
     IcLoraSynthesizedStoredParams,
+    LTXLocalModelId,
     LTXVideoGenDuration,
     LTXVideoGenFps,
 )
+from runtime_config.budget_admission import RiskAllowance
+from runtime_config.model_download_specs import ltx_generation_bundle_on_disk
 from runtime_config.reject_reasons import PassShape
 from services.features.ic_lora_recipes import IcLoraRecipe
 from services.features.video.audio_to_video import audio_duration_ms, run_local_a2v
@@ -82,6 +85,42 @@ def lip_sync_a2v_params(params: IcLoraSynthesizedStoredParams) -> CreateAudioToV
         seed=params.seed,
         promptProvenance=params.promptProvenance,
     )
+
+
+_LIP_SYNC_PRO_MODEL_ID: LTXLocalModelId = "ltx-2.5-22b-dev"
+# LTX 2.5 Pro runs nothing below 540p.
+_PRO_TOO_SMALL = ("270p", "360p")
+
+
+def lip_sync_local_model_id(
+    params: IcLoraSynthesizedStoredParams, models_dir: Path
+) -> LTXLocalModelId | None:
+    """The checkpoint of the voice step when it is not the offering's own, else None.
+
+    Raises ``HTTPError`` for a Pro choice this run cannot take, so create refuses it up front.
+    """
+    if params.lipSyncModel == "fast":
+        return None
+    if params.model != "ltx-2.5-fast":
+        raise HTTPError(
+            422, "Pro lip sync needs LTX 2.5.", code="INVALID_GENERATION_SPEC"
+        )
+    if params.resolution in _PRO_TOO_SMALL:
+        raise HTTPError(
+            422, "Pro lip sync needs 540p or higher.", code="INVALID_GENERATION_SPEC"
+        )
+    if not ltx_generation_bundle_on_disk(models_dir, _LIP_SYNC_PRO_MODEL_ID):
+        raise HTTPError(409, "LTX 2.5 Pro is not installed.", code="LTX_MODEL_NOT_INSTALLED")
+    return _LIP_SYNC_PRO_MODEL_ID
+
+
+def _lip_sync_allowance(stored: RiskAllowance, *, pro: bool) -> RiskAllowance:
+    """The bets the voice step may take.
+
+    No LTX 2.5 Pro cell is measured, so Cautious mode refuses every Pro run as untested.
+    Picking Pro lip sync is the user taking that bet: the form says so next to the choice.
+    """
+    return RiskAllowance(over=stored.over, unmeasured=True) if pro else stored
 
 
 def _extract_still(video: Path, still: Path, at_seconds: float) -> None:
@@ -181,6 +220,7 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
                     "could not take a still from the face clip"
                 ) from exc
             try:
+                lip_sync_model_id = lip_sync_local_model_id(params, self._models_dir())
                 a2v_params = self._video_generation.derive_local_a2v_params(
                     lip_sync_a2v_params(params), audio_duration_ms(audio), pass_shape=pass_shape
                 )
@@ -194,8 +234,11 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
                 aspect_ratio=params.aspectRatio,
                 generation_id=generation.id,
                 output_path=dest,
-                allowance=spec_risk_allowance(generation.spec),
+                allowance=_lip_sync_allowance(
+                    spec_risk_allowance(generation.spec), pro=lip_sync_model_id is not None
+                ),
                 pass_shape=pass_shape,
+                local_model_id=lip_sync_model_id,
             )
         finally:
             # The IC-LoRA handler writes a provenance sidecar beside every clip it makes.

@@ -8,6 +8,7 @@ from api_types import (
     AudioToVideoParams,
     GenerateVideoCancelledResponse,
     GenerateVideoRequest,
+    LTXLocalModelId,
 )
 from _routes._errors import HTTPError
 from services.aspect_ratio import find_closest_aspect_ratio_option
@@ -123,10 +124,12 @@ def run_local_a2v(
     output_path: Path,
     allowance: RiskAllowance | None,
     pass_shape: PassShape,
+    local_model_id: LTXLocalModelId | None = None,
 ) -> ExecutionOutcome:
     """One local audio-to-video run into ``output_path``. Raises ``GenerationCancelledError`` on a stop.
 
     The Ingredients voice step runs it too, on a still from its own first clip.
+    ``local_model_id`` overrides the offering's checkpoint (LTX 2.5 Pro has no offering).
     """
     payload, offering = offering_payload_from_params(params)
     payload.pop("numFrames", None)
@@ -146,7 +149,8 @@ def run_local_a2v(
             output_path=output_path,
             a2v_num_frames=params.numFrames,
             a2v_audio_duration_seconds=audio_duration_ms(audio) / 1000,
-            local_model_id=resolve_job_local_model_id(video_generation.models_dir, offering),
+            local_model_id=local_model_id
+            or resolve_job_local_model_id(video_generation.models_dir, offering),
             allowance=allowance,
             pass_shape=pass_shape,
         )

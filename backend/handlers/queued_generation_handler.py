@@ -84,7 +84,10 @@ from inference.fast_video_pipeline.nag_config import (
     decide_nag,
 )
 from services.media_probe import MAX_VIDEO_BYTES, video_fps
-from services.features.video.ic_lora_sheet_recipe import lip_sync_a2v_params
+from services.features.video.ic_lora_sheet_recipe import (
+    lip_sync_a2v_params,
+    lip_sync_local_model_id,
+)
 from services.features.ic_lora_recipes import (
     IC_LORA_RECIPES,
     IcLoraRecipe,
@@ -885,6 +888,7 @@ class QueuedGenerationHandler:
             # not after the face clip. The job stores no pass shape, so it runs on auto.
             if voice.metadata.mediaType != "audio":
                 raise HTTPError(422, "INVALID_AUDIO_ASSET", code="INVALID_GENERATION_SPEC")
+            lip_sync_local_model_id(stored, self._models_dir())
             self._derive_local_a2v(
                 lip_sync_a2v_params(stored),
                 voice.metadata.metadata.durationMs,

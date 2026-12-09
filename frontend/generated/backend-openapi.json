@@ -8266,6 +8266,15 @@
             ],
             "title": "Fps"
           },
+          "lipSyncModel": {
+            "default": "fast",
+            "enum": [
+              "fast",
+              "pro"
+            ],
+            "title": "Lipsyncmodel",
+            "type": "string"
+          },
           "model": {
             "enum": [
               "ltx-2.3-fast",

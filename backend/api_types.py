@@ -3286,11 +3286,17 @@ class CreateIcLoraRecipeRequest(BaseModel):
     contract_version: int = Field(default=1, ge=1)
 
 
+IcLoraLipSyncModel: TypeAlias = Literal["fast", "pro"]
+
+
 class _IcLoraSheetShape(BaseModel):
     """What a sheet run takes from the request: there is no source clip to give them."""
 
     duration: LTXVideoGenDuration
     aspectRatio: LTXVideoGenAspectRatio
+    # The model of the audio-to-video step of a voiced sheet. The face step always runs the
+    # fast model, the only one with the IC-LoRA. "pro" runs LTX 2.5 Pro, at 540p or higher.
+    lipSyncModel: IcLoraLipSyncModel = "fast"
 
 
 class IcLoraSheetParams(IcLoraRecipeParams, _IcLoraSheetShape):
