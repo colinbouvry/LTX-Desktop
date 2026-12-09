@@ -205,3 +205,30 @@
   align-items: center;
   gap: var(--spacing-sm);
 }
+
+.ingredientCard {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+  padding: var(--spacing-sm);
+  border-radius: var(--radius-md);
+  background: var(--semantic-bg-primary);
+}
+
+.nameInput {
+  @include text_style_body_md;
+
+  flex: 1;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--semantic-bg-secondary);
+  color: var(--semantic-fg-primary);
+}
+
+.ingredientChips {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-xs) var(--spacing-sm);
+}

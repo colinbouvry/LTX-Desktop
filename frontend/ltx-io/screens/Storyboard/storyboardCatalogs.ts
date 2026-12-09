@@ -7,6 +7,7 @@ import { LORA_RECIPES } from "@/lib/lora-recipes";
 import { useCustomLoras } from "../../hooks/useCustomLoras";
 import { useExploreRuntime } from "../../runtime/ExploreRuntime";
 import { STORYBOARD_EFFECTS, type StoryboardEffectId, type StoryboardShotLora } from "./storyboardModel";
+import { EFFECT_RECIPE_ID } from "./storyboardRequests";
 
 /** A LoRA the user can add to a shot. */
 export type StoryboardLoraOption = {
@@ -44,6 +45,7 @@ const RECIPE_MODE_BY_CATALOG_ID = new Map<string, string>(
 );
 
 const EFFECT_NAMES: Record<StoryboardEffectId, string> = {
+  "upscale-4k": "Upscale to 4K",
   "refine-details": "Refine Details",
   restore: "Restore",
   deblur: "Deblur",
@@ -91,7 +93,8 @@ export function useStoryboardCatalogs(): StoryboardCatalogs {
   const effects = useMemo<StoryboardEffectOption[]>(
     () =>
       STORYBOARD_EFFECTS.flatMap((id) => {
-        const item = icLoraCatalog.icLoras.find((entry) => entry.ic_lora.id === id);
+        const catalogId = EFFECT_RECIPE_ID[id];
+        const item = icLoraCatalog.icLoras.find((entry) => entry.ic_lora.id === catalogId);
         if (!item) return [];
         const variant = item.ic_lora.download.variants?.find((candidate) =>
           candidate.id.startsWith("ltx-2.5__"),
@@ -113,12 +116,16 @@ export function useStoryboardCatalogs(): StoryboardCatalogs {
       if (option.source === "catalog") void loraCatalog.downloadLora(option.id);
     },
     downloadEffect: (option) => {
-      void icLoraCatalog.downloadIcLora(option.id, option.variantId ?? undefined);
+      void icLoraCatalog.downloadIcLora(EFFECT_RECIPE_ID[option.id], option.variantId ?? undefined);
     },
     downloadProgress: (source, id, variantId) => {
       const key = catalogVariantKey(id, variantId ?? undefined);
       if (source === "catalog") return loraCatalog.downloadingKey === key ? loraCatalog.progress : null;
-      return icLoraCatalog.downloadingKey === key ? icLoraCatalog.progress : null;
+      const effectKey = catalogVariantKey(
+        EFFECT_RECIPE_ID[id as StoryboardEffectId] ?? id,
+        variantId ?? undefined,
+      );
+      return icLoraCatalog.downloadingKey === effectKey ? icLoraCatalog.progress : null;
     },
     downloadError: loraCatalog.downloadError?.message ?? icLoraCatalog.downloadError?.message ?? null,
   };

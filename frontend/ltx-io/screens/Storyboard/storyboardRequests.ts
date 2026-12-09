@@ -135,6 +135,7 @@ export function toClipRequest(doc: StoryboardDoc, shot: StoryboardShot): ClipReq
 
 /** What each effect is told on top of the shot's scene. */
 const EFFECT_PROMPT_SUFFIX: Record<StoryboardEffectId, string> = {
+  "upscale-4k": "Sharp photographic detail, crisp faces and clothing texture, natural grain, 4K.",
   "refine-details": "Sharp photographic detail, crisp faces and clothing texture, natural grain.",
   restore: "Clean, restored footage with natural color and detail.",
   deblur: "Sharp, in-focus footage.",
@@ -144,6 +145,17 @@ const EFFECT_PROMPT_SUFFIX: Record<StoryboardEffectId, string> = {
     "At night, cool moonlight and warm practical lights. Only the lighting changes from day to night; identical composition, framing, camera movement and motion.",
 };
 
+/** The IC-LoRA recipe of each effect. 4K is Refine Details asked for 2160p. */
+export const EFFECT_RECIPE_ID: Record<StoryboardEffectId, string> = {
+  "upscale-4k": "refine-details",
+  "refine-details": "refine-details",
+  restore: "restore",
+  deblur: "deblur",
+  decompression: "decompression",
+  colorization: "colorization",
+  "day-to-night": "day-to-night",
+};
+
 /** One effect of a shot's chain, run on ``inputAssetId`` (the clip, or the effect before). */
 export function toEffectCreateBody(
   doc: StoryboardDoc,
@@ -151,18 +163,21 @@ export function toEffectCreateBody(
   effectId: StoryboardEffectId,
   inputAssetId: string,
   variantId: string | null,
-): CreateIcLoraRecipeRequest {
+): { recipeId: string; body: CreateIcLoraRecipeRequest } {
   const scene = shot.motion.trim() || shot.description.trim();
   return {
-    contract_version: 1,
-    inputs: { video: { assetId: inputAssetId } },
-    params: {
-      prompt: [scene, doc.style.trim(), EFFECT_PROMPT_SUFFIX[effectId]].filter(Boolean).join(" "),
-      negativePrompt: shot.negativePrompt.trim(),
-      model: STORYBOARD_MODEL,
-      resolution: shot.resolution ?? doc.resolution,
-      ...(variantId ? { variantId } : {}),
-      promptProvenance: "typed",
+    recipeId: EFFECT_RECIPE_ID[effectId],
+    body: {
+      contract_version: 1,
+      inputs: { video: { assetId: inputAssetId } },
+      params: {
+        prompt: [scene, doc.style.trim(), EFFECT_PROMPT_SUFFIX[effectId]].filter(Boolean).join(" "),
+        negativePrompt: shot.negativePrompt.trim(),
+        model: STORYBOARD_MODEL,
+        resolution: effectId === "upscale-4k" ? "2160p" : (shot.resolution ?? doc.resolution),
+        ...(variantId ? { variantId } : {}),
+        promptProvenance: "typed",
+      },
     },
   };
 }

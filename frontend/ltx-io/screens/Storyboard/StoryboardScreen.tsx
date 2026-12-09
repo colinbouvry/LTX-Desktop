@@ -3,7 +3,6 @@ import { Text } from "@ds/Text/Text";
 import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useIcLoras } from "@/hooks/use-catalog";
-import { IC_LORA_SHEET_MAX_IMAGES } from "@/lib/ic-lora-recipes";
 
 import type { components } from "@/generated/backend-openapi";
 
@@ -19,7 +18,8 @@ import { useStoryboardStore } from "../../stores/storyboardStore";
 import { CatalogInstallPreflight, type CatalogGenerateControls } from "../Feature/CatalogInstallPreflight";
 import formStyles from "../Feature/FeatureFormView.module.scss";
 import { icLoraVariantId } from "../Feature/definitions/icLoraNormalize";
-import { ImageAssetsField } from "../Feature/fields/ImageAssetsField";
+import { unwrapApiResult } from "../../lib/unwrapApiResult";
+import { IngredientsPanel } from "./IngredientsPanel";
 import { ShotCard } from "./ShotCard";
 import { useStoryboardCatalogs } from "./storyboardCatalogs";
 import { useConfirmStoryboardAction } from "./useConfirmStoryboardAction";
@@ -27,7 +27,9 @@ import {
   STORYBOARD_ASPECT_RATIOS,
   STORYBOARD_RESOLUTIONS,
   effectsReadyToRun,
+  finalClip,
   shotImages,
+  shotsNeedingHdr,
   shotsNeedingStill,
   shotsReadyForVideo,
   timelineClips,
@@ -106,8 +108,7 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     { model: STORYBOARD_MODEL, variant: "" },
     { specs: specsQuery.data, catalogVariants: controls.variants, supportedModels },
   );
-  const hasCharacter =
-    doc.characterImages.length > 0 || doc.shots.some((shot) => shotImages(doc, shot).length > 0);
+  const hasCharacter = doc.shots.some((shot) => shotImages(doc, shot).length > 0);
   const pendingStills = shotsNeedingStill(doc).filter((shot) => shotImages(doc, shot).length > 0);
   const readyVideos = shotsReadyForVideo(doc);
   const clips = timelineClips(doc);
@@ -180,10 +181,7 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     startedEffects.current.add(key);
     effectRunning.current = true;
     void createEffect
-      .mutateAsync({
-        recipeId: next.effectId,
-        body: toEffectCreateBody(store().doc, shot, next.effectId, next.inputAssetId, option.variantId),
-      })
+      .mutateAsync(toEffectCreateBody(store().doc, shot, next.effectId, next.inputAssetId, option.variantId))
       .then((generation) => {
         store().startEffect(next.shotId, next.index, generation.id, next.inputAssetId);
       })
@@ -212,14 +210,16 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     const missing = doc.shots.length - clips.length;
     const proceed = () =>
       void runBatch(async () => {
-        const timelineClipsWithAssets = clips.map(({ shotId, generationId, assetId }) => {
+        const timelineClipsWithAssets = [];
+        for (const { shotId, generationId, assetId, hdr } of clips) {
           const shot = doc.shots.find((candidate) => candidate.id === shotId);
-          const output = generationById
-            .get(generationId)
-            ?.outputs.find((asset) => asset.id === assetId);
+          // An HDR version is an asset of its own, not the output of a queued run.
+          const output = hdr
+            ? unwrapApiResult(await runtime.api.getAsset(assetId))
+            : generationById.get(generationId)?.outputs.find((asset) => asset.id === assetId);
           if (!shot || !output) throw new Error("A clip is still loading. Try again in a moment.");
-          return { asset: output, prompt: shot.description };
-        });
+          timelineClipsWithAssets.push({ asset: output, prompt: shot.description });
+        }
         const projectId = await send({
           clips: timelineClipsWithAssets,
           projectId: doc.projectId,
@@ -242,6 +242,43 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     proceed();
   }
 
+  // HDR runs outside the queue: one clip at a time, and only when the GPU is free.
+  const [hdrShotId, setHdrShotId] = useState<string | null>(null);
+  const hdrPending = shotsNeedingHdr(doc);
+  const canMakeHdr = hdrShotId == null && !busy;
+
+  function makeHdr(shots: StoryboardShot[]) {
+    if (shots.length === 0) return;
+    void runBatch(async () => {
+      for (const shot of shots) {
+        const current = store().doc.shots.find((candidate) => candidate.id === shot.id);
+        const clip = current ? finalClip(store().doc, current) : null;
+        if (!current || !clip) continue;
+        const asset = generationById.get(clip.generationId)?.outputs.find((output) => output.id === clip.assetId);
+        if (!asset?.path) throw new Error("HDR needs the clip's file on this computer.");
+        setHdrShotId(current.id);
+        try {
+          const result = await runtime.api.convertToHdr({
+            video_path: asset.path,
+            seed: 11,
+            // Full strength: HDR re-renders finished footage, so drifting from it is a defect.
+            conditioning_strength: 1.0,
+            high_quality: false,
+          });
+          if (!result.ok && /already in progress/i.test(result.error.message)) {
+            throw new Error("The GPU is busy. Wait for the running generations to finish, then try again.");
+          }
+          const converted = unwrapApiResult(result);
+          if (converted.status !== "complete") return;
+          const hdrAsset = unwrapApiResult(await runtime.api.ingestAsset({ path: converted.video_path }));
+          store().setHdr(current.id, clip.assetId, hdrAsset.id);
+        } finally {
+          setHdrShotId(null);
+        }
+      }
+    });
+  }
+
   function newStoryboard() {
     confirm(
       {
@@ -258,29 +295,12 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
       <div className={formStyles.formBody}>
         <div className={formStyles.stepBody}>
           <div className={formStyles.stepControls}>
-            <ImageAssetsField
-              field={{
-                id: "characterImages",
-                label: "Character photos",
-                hint: "Give your character once: face, three-quarter, profile… Every shot keeps them.",
-              }}
-              value={doc.characterImages}
-              maxCount={IC_LORA_SHEET_MAX_IMAGES}
-              onChange={(characterImages) =>
-                store().update({ characterImages: characterImages.map(({ assetId }) => ({ assetId })) })
-              }
+            <IngredientsPanel
+              ingredients={doc.ingredients}
+              onAdd={() => store().addIngredient()}
+              onEdit={(ingredientId, patch) => store().editIngredient(ingredientId, patch)}
+              onRemove={(ingredientId) => store().removeIngredient(ingredientId)}
             />
-            <label className={formStyles.field}>
-              <Text as="span" variant="body" size="md" className={formStyles.fieldLabel}>
-                Character description (optional)
-              </Text>
-              <textarea
-                className={formStyles.textarea}
-                value={doc.characterDescription}
-                placeholder="e.g. Elise, a woman in her thirties with short brown hair and a green coat."
-                onChange={(event) => store().update({ characterDescription: event.target.value })}
-              />
-            </label>
             <label className={formStyles.field}>
               <Text as="span" variant="body" size="md" className={formStyles.fieldLabel}>
                 Style and setting for every shot (optional)
@@ -364,6 +384,23 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
               {runtime.sendClipsToTimeline ? (
                 <Button
                   appearance="neutral"
+                  hierarchy="secondary"
+                  size="md"
+                  label={
+                    hdrShotId != null
+                      ? "Making HDR…"
+                      : hdrPending.length > 0
+                        ? `Make ${hdrPending.length} HDR version${hdrPending.length > 1 ? "s" : ""}`
+                        : "Make HDR versions"
+                  }
+                  isLoading={hdrShotId != null}
+                  disabled={hdrPending.length === 0 || !canMakeHdr}
+                  onClick={() => makeHdr(hdrPending)}
+                />
+              ) : null}
+              {runtime.sendClipsToTimeline ? (
+                <Button
+                  appearance="neutral"
                   hierarchy="primary"
                   size="md"
                   label="Send to timeline"
@@ -373,7 +410,7 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
               ) : null}
               {!hasCharacter ? (
                 <Text as="p" variant="body" size="sm" className={styles.hint}>
-                  Add your character's photos to start.
+                  Add an ingredient with photos (a character, an object, a place) to start.
                 </Text>
               ) : null}
               {error ?? controls.actionError ?? catalogs.downloadError ? (
@@ -420,6 +457,10 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
                   onGenerateVideo={() => generateVideos([shot])}
                   onSetEffects={(effectIds) => store().setEffects(shot.id, effectIds)}
                   onRetryEffectsFrom={(effectIndex) => retryEffectsFrom(shot.id, effectIndex)}
+                  onToggleIngredient={(ingredientId) => store().toggleShotIngredient(shot.id, ingredientId)}
+                  hdrRunning={hdrShotId === shot.id}
+                  canMakeHdr={runtime.sendClipsToTimeline != null && canMakeHdr}
+                  onMakeHdr={() => makeHdr([shot])}
                 />
               ))}
             </div>

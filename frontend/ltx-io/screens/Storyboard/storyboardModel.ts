@@ -31,6 +31,7 @@ export const STORYBOARD_CAMERA_MOTIONS = [
 ] as const;
 /** Video IC-LoRA effects that need nothing but the clip. They run in order after it. */
 export const STORYBOARD_EFFECTS = [
+  "upscale-4k",
   "refine-details",
   "restore",
   "deblur",
@@ -95,9 +96,9 @@ const shotSchema = z.object({
   video: jobSchema
     .extend({ fromStillAssetId: z.string(), toStillAssetId: z.string().nullable().default(null) })
     .nullable(),
-  // Ingredients photos of this shot only, and whether the storyboard's photos come too.
+  // The storyboard ingredients in this shot (null: all of them), and photos of this shot only.
+  ingredientIds: z.array(z.string()).nullable().default(null),
   images: z.array(assetRefSchema).default([]),
-  useCommonImages: z.boolean().default(true),
   // Words for the image only (framing, pose), and for the clip only (what moves).
   imageDetails: z.string().default(""),
   motion: z.string().default(""),
@@ -116,23 +117,65 @@ const shotSchema = z.object({
   // A voice track: the clip is made from it, with the lips following.
   voice: assetRefSchema.nullable().default(null),
   effects: z.array(effectStepSchema).default([]),
+  // The HDR version of the final clip, and the clip it was made from (a new one makes it stale).
+  hdr: z.object({ fromAssetId: z.string(), assetId: z.string() }).nullable().default(null),
 });
 
-const docSchema = z.object({
+/** A shot saved before ingredients were per shot: "use the storyboard's photos" off means none. */
+function migrateShot(raw: unknown): unknown {
+  if (raw == null || typeof raw !== "object") return raw;
+  const { useCommonImages, ...shot } = raw as Record<string, unknown>;
+  return useCommonImages === false && shot.ingredientIds === undefined
+    ? { ...shot, ingredientIds: [] }
+    : shot;
+}
+
+const migratedShotSchema = z.preprocess(migrateShot, shotSchema);
+
+/** A character, a prop, a place…: its photos and the words that describe it. */
+const ingredientSchema = z.object({
+  id: z.string(),
+  name: z.string(),
+  description: z.string(),
+  images: z.array(assetRefSchema),
+});
+
+/** The id the photos of a storyboard saved before named ingredients get. */
+export const LEGACY_INGREDIENT_ID = "character";
+
+/** A storyboard saved with one set of character photos: they become one ingredient. */
+function migrateDoc(raw: unknown): unknown {
+  if (raw == null || typeof raw !== "object") return raw;
+  const { characterImages, characterDescription, ...doc } = raw as Record<string, unknown>;
+  if (doc.ingredients !== undefined) return doc;
+  const images = Array.isArray(characterImages) ? characterImages : [];
+  const description = typeof characterDescription === "string" ? characterDescription : "";
+  return {
+    ...doc,
+    ingredients:
+      images.length > 0 || description.trim() !== ""
+        ? [{ id: LEGACY_INGREDIENT_ID, name: "Character", description, images }]
+        : [],
+  };
+}
+
+const docObjectSchema = z.object({
   version: z.literal(1),
-  characterImages: z.array(z.object({ assetId: z.string() })),
-  characterDescription: z.string(),
+  ingredients: z.array(ingredientSchema),
   style: z.string(),
   aspectRatio: z.enum(STORYBOARD_ASPECT_RATIOS),
   resolution: z.enum(STORYBOARD_RESOLUTIONS),
-  shots: z.array(shotSchema),
+  shots: z.array(migratedShotSchema),
   // The project the last "Send to timeline" went to.
   projectId: z.string().nullable(),
 });
 
+const docSchema = z.preprocess(migrateDoc, docObjectSchema);
+
 export type StoryboardJob = z.infer<typeof jobSchema>;
 export type StoryboardShot = z.infer<typeof shotSchema>;
 export type StoryboardShotLora = z.infer<typeof shotLoraSchema>;
+export type StoryboardIngredient = z.infer<typeof ingredientSchema>;
 export type StoryboardEffectStep = z.infer<typeof effectStepSchema>;
 /** The per-shot settings the form edits. */
 export type StoryboardShotPatch = Partial<
@@ -141,7 +184,7 @@ export type StoryboardShotPatch = Partial<
     | "description"
     | "duration"
     | "images"
-    | "useCommonImages"
+    | "ingredientIds"
     | "imageDetails"
     | "motion"
     | "negativePrompt"
@@ -157,13 +200,12 @@ export type StoryboardShotPatch = Partial<
     | "voice"
   >
 >;
-export type StoryboardDoc = z.infer<typeof docSchema>;
+export type StoryboardDoc = z.infer<typeof docObjectSchema>;
 
 export function emptyStoryboard(): StoryboardDoc {
   return {
     version: 1,
-    characterImages: [],
-    characterDescription: "",
+    ingredients: [],
     style: "",
     aspectRatio: "16:9",
     resolution: "720p",
@@ -215,6 +257,7 @@ export function duplicateShot(doc: StoryboardDoc, shotId: string, newShotId: str
     approved: false,
     video: null,
     effects: source.effects.map((step) => ({ effectId: step.effectId, job: null })),
+    hdr: null,
   };
   return { ...doc, shots: [...doc.shots.slice(0, index + 1), copy, ...doc.shots.slice(index + 1)] };
 }
@@ -439,13 +482,33 @@ export function shotsReadyForVideo(doc: StoryboardDoc): StoryboardShot[] {
   );
 }
 
-/** The clips to put on the timeline, in shot order: each shot's finished, current final clip. */
+/** The HDR version of the shot's current final clip, when it was made from that clip. */
+export function hdrClip(doc: StoryboardDoc, shot: StoryboardShot): string | null {
+  const clip = finalClip(doc, shot);
+  return clip != null && shot.hdr != null && shot.hdr.fromAssetId === clip.assetId ? shot.hdr.assetId : null;
+}
+
+/** Shots with a final clip and no current HDR version: what "Make HDR versions" converts. */
+export function shotsNeedingHdr(doc: StoryboardDoc): StoryboardShot[] {
+  return doc.shots.filter((shot) => finalClip(doc, shot) != null && hdrClip(doc, shot) == null);
+}
+
+export function setHdr(doc: StoryboardDoc, shotId: string, fromAssetId: string, assetId: string): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => ({ ...shot, hdr: { fromAssetId, assetId } }));
+}
+
+/**
+ * The clips to put on the timeline, in shot order: each shot's finished, current final clip,
+ * or its HDR version when there is a current one.
+ */
 export function timelineClips(
   doc: StoryboardDoc,
-): { shotId: string; generationId: string; assetId: string }[] {
+): { shotId: string; generationId: string; assetId: string; hdr: boolean }[] {
   return doc.shots.flatMap((shot) => {
     const clip = finalClip(doc, shot);
-    return clip ? [{ shotId: shot.id, ...clip }] : [];
+    if (!clip) return [];
+    const hdr = hdrClip(doc, shot);
+    return [{ shotId: shot.id, generationId: clip.generationId, assetId: hdr ?? clip.assetId, hdr: hdr != null }];
   });
 }
 
@@ -458,9 +521,57 @@ export function trackedGenerationIds(doc: StoryboardDoc): string[] {
   ]);
 }
 
-/** The Ingredients photos of a shot's image: the storyboard's (when it uses them), then its own. */
+export function addIngredient(doc: StoryboardDoc, ingredientId: string): StoryboardDoc {
+  const ingredient: StoryboardIngredient = { id: ingredientId, name: "", description: "", images: [] };
+  return { ...doc, ingredients: [...doc.ingredients, ingredient] };
+}
+
+export function editIngredient(
+  doc: StoryboardDoc,
+  ingredientId: string,
+  patch: Partial<Omit<StoryboardIngredient, "id">>,
+): StoryboardDoc {
+  return {
+    ...doc,
+    ingredients: doc.ingredients.map((ingredient) =>
+      ingredient.id === ingredientId ? { ...ingredient, ...patch } : ingredient,
+    ),
+  };
+}
+
+/** Removes an ingredient from the storyboard and from every shot that picked it. */
+export function removeIngredient(doc: StoryboardDoc, ingredientId: string): StoryboardDoc {
+  return {
+    ...doc,
+    ingredients: doc.ingredients.filter((ingredient) => ingredient.id !== ingredientId),
+    shots: doc.shots.map((shot) =>
+      shot.ingredientIds?.includes(ingredientId)
+        ? { ...shot, ingredientIds: shot.ingredientIds.filter((id) => id !== ingredientId) }
+        : shot,
+    ),
+  };
+}
+
+/** Turns one ingredient on or off in a shot. The first change turns "all" into an explicit list. */
+export function toggleShotIngredient(doc: StoryboardDoc, shotId: string, ingredientId: string): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => {
+    const current = shot.ingredientIds ?? doc.ingredients.map((ingredient) => ingredient.id);
+    const ingredientIds = current.includes(ingredientId)
+      ? current.filter((id) => id !== ingredientId)
+      : doc.ingredients.map((ingredient) => ingredient.id).filter((id) => id === ingredientId || current.includes(id));
+    return { ...shot, ingredientIds };
+  });
+}
+
+/** The ingredients in a shot, in storyboard order. */
+export function shotIngredients(doc: StoryboardDoc, shot: StoryboardShot): StoryboardIngredient[] {
+  const ids = shot.ingredientIds;
+  return ids == null ? doc.ingredients : doc.ingredients.filter((ingredient) => ids.includes(ingredient.id));
+}
+
+/** The Ingredients photos of a shot's image: its ingredients', then its own, at most ten. */
 export function shotImages(doc: StoryboardDoc, shot: StoryboardShot): { assetId: string }[] {
-  const all = [...(shot.useCommonImages ? doc.characterImages : []), ...shot.images];
+  const all = [...shotIngredients(doc, shot).flatMap((ingredient) => ingredient.images), ...shot.images];
   const seen = new Set<string>();
   return all
     .filter(({ assetId }) => (seen.has(assetId) ? false : (seen.add(assetId), true)))
@@ -489,9 +600,23 @@ export function imageLoras(shot: StoryboardShot): StoryboardShotLora[] {
   return shot.loras.filter((lora) => lora.onImage).slice(0, STORYBOARD_MAX_IMAGE_LORAS);
 }
 
+/** What the reference sheet shows: each ingredient of the shot, by name and description. */
+function sheetDescription(doc: StoryboardDoc, shot: StoryboardShot): string {
+  const parts = shotIngredients(doc, shot)
+    .filter((ingredient) => ingredient.images.length > 0)
+    .map((ingredient) => {
+      const name = ingredient.name.trim();
+      const description = ingredient.description.trim();
+      if (name && description) return `${name}: ${description.replace(/[.\s]+$/, "")}.`;
+      return name || description ? `${(name || description).replace(/[.\s]+$/, "")}.` : "";
+    })
+    .filter((part) => part !== "");
+  return parts.length > 0 ? parts.join(" ") : DEFAULT_CHARACTER;
+}
+
 /** The Ingredients prompt of a shot's still, in the recipe's two-part format. */
 export function stillPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
-  const character = doc.characterDescription.trim() || DEFAULT_CHARACTER;
+  const character = sheetDescription(doc, shot);
   const base = joinWords(shot.description, shot.imageDetails, doc.style);
   const scene = joinWords(base, loraTriggers(imageLoras(shot), base));
   return `Reference sheet: ${character} Generated video: ${scene} The character's face is clearly visible.`;

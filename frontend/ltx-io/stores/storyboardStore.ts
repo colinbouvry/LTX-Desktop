@@ -1,7 +1,12 @@
 import { create } from "zustand";
 
 import {
+  addIngredient,
   addShot,
+  editIngredient,
+  removeIngredient,
+  setHdr,
+  toggleShotIngredient,
   clearEffectsFrom,
   duplicateShot,
   editShot,
@@ -18,6 +23,7 @@ import {
   setOwnStill,
   type StoryboardDoc,
   type StoryboardEffectId,
+  type StoryboardIngredient,
   type StoryboardShotPatch,
 } from "../screens/Storyboard/storyboardModel";
 
@@ -35,9 +41,18 @@ function newShotId(): string {
   return `shot-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
 }
 
+function newIngredientId(): string {
+  return `ingredient-${Date.now()}-${Math.random().toString(36).slice(2, 9)}`;
+}
+
 type StoryboardStore = {
   doc: StoryboardDoc;
-  update: (patch: Partial<Omit<StoryboardDoc, "shots" | "version">>) => void;
+  update: (patch: Partial<Omit<StoryboardDoc, "shots" | "version" | "ingredients">>) => void;
+  addIngredient: () => void;
+  editIngredient: (ingredientId: string, patch: Partial<Omit<StoryboardIngredient, "id">>) => void;
+  removeIngredient: (ingredientId: string) => void;
+  toggleShotIngredient: (shotId: string, ingredientId: string) => void;
+  setHdr: (shotId: string, fromAssetId: string, assetId: string) => void;
   addShot: () => void;
   removeShot: (shotId: string) => void;
   moveShot: (shotId: string, offset: -1 | 1) => void;
@@ -64,6 +79,12 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
   return {
     doc: readSaved(),
     update: (patch) => apply((doc) => ({ ...doc, ...patch })),
+    addIngredient: () => apply((doc) => addIngredient(doc, newIngredientId())),
+    editIngredient: (ingredientId, patch) => apply((doc) => editIngredient(doc, ingredientId, patch)),
+    removeIngredient: (ingredientId) => apply((doc) => removeIngredient(doc, ingredientId)),
+    toggleShotIngredient: (shotId, ingredientId) =>
+      apply((doc) => toggleShotIngredient(doc, shotId, ingredientId)),
+    setHdr: (shotId, fromAssetId, assetId) => apply((doc) => setHdr(doc, shotId, fromAssetId, assetId)),
     addShot: () => apply((doc) => addShot(doc, newShotId())),
     removeShot: (shotId) => apply((doc) => removeShot(doc, shotId)),
     moveShot: (shotId, offset) => apply((doc) => moveShot(doc, shotId, offset)),

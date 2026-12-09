@@ -20,6 +20,7 @@ import {
   STORYBOARD_RESOLUTIONS,
   isEffectDone,
   isEffectStarted,
+  shotIngredients,
   type StoryboardCameraMotion,
   type StoryboardClipModel,
   type StoryboardDoc,
@@ -416,7 +417,10 @@ export function ShotOptions({
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
   onRetryEffectsFrom: (index: number) => void;
 }) {
-  const commonCount = shot.useCommonImages ? doc.characterImages.length : 0;
+  const commonCount = shotIngredients(doc, shot).reduce(
+    (count, ingredient) => count + ingredient.images.length,
+    0,
+  );
   const ownStill = shot.still != null && shot.still.generationId == null ? shot.still.assetId : null;
   const isLast = doc.shots[doc.shots.length - 1]?.id === shot.id;
   const summary = [
@@ -435,17 +439,12 @@ export function ShotOptions({
         </Text>
       </summary>
       <div className={styles.optionsBody}>
-        <Group title="Character photos">
-          <Checkbox
-            label={`Use the storyboard's photos (${doc.characterImages.length})`}
-            checked={shot.useCommonImages}
-            onChange={(useCommonImages) => onEdit({ useCommonImages })}
-          />
+        <Group title="Extra ingredients for this shot only">
           <ImageAssetsField
             field={{
               id: `shot-${shot.id}-images`,
-              label: "Photos for this shot only",
-              hint: "Another character, a prop, a place…",
+              label: "Photos",
+              hint: "A prop, a place, someone who only appears here…",
             }}
             value={shot.images}
             maxCount={Math.max(0, STORYBOARD_MAX_IMAGES - commonCount)}

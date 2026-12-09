@@ -14,8 +14,10 @@ import type { StoryboardCatalogs } from "./storyboardCatalogs";
 import {
   STORYBOARD_SHOT_DURATIONS,
   finalClip,
+  hdrClip,
   isVideoStale,
   shotImages,
+  shotIngredients,
   type StoryboardDoc,
   type StoryboardEffectId,
   type StoryboardShot,
@@ -63,6 +65,10 @@ export function ShotCard({
   onGenerateVideo,
   onSetEffects,
   onRetryEffectsFrom,
+  onToggleIngredient,
+  hdrRunning,
+  canMakeHdr,
+  onMakeHdr,
 }: {
   doc: StoryboardDoc;
   index: number;
@@ -82,6 +88,10 @@ export function ShotCard({
   onGenerateVideo: () => void;
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
   onRetryEffectsFrom: (index: number) => void;
+  onToggleIngredient: (ingredientId: string) => void;
+  hdrRunning: boolean;
+  canMakeHdr: boolean;
+  onMakeHdr: () => void;
 }) {
   const runtime = useExploreRuntime();
   const ownStillId = shot.still != null && shot.still.generationId == null ? shot.still.assetId : null;
@@ -109,6 +119,9 @@ export function ShotCard({
   const stale = isVideoStale(shot, doc);
   const hasDescription = shot.description.trim() !== "";
   const hasImages = shotImages(doc, shot).length > 0;
+  const hdr = hdrClip(doc, shot);
+  const inShot = new Set(shotIngredients(doc, shot).map((ingredient) => ingredient.id));
+  const imageCount = shotImages(doc, shot).length;
   const effectsPending = shot.effects.length > 0 && video.kind === "done" && !stale && final == null;
 
   return (
@@ -166,6 +179,28 @@ export function ShotCard({
         placeholder="What happens in this shot? e.g. She opens the apartment door and smiles."
         onChange={(event) => onEdit({ description: event.target.value })}
       />
+      {doc.ingredients.length > 0 ? (
+        <div className={styles.ingredientChips}>
+          <Text as="span" variant="body" size="sm" className={styles.hint}>
+            In this shot:
+          </Text>
+          {doc.ingredients.map((ingredient, ingredientIndex) => (
+            <label key={ingredient.id} className={styles.checkboxRow}>
+              <input
+                type="checkbox"
+                checked={inShot.has(ingredient.id)}
+                onChange={() => onToggleIngredient(ingredient.id)}
+              />
+              <Text as="span" variant="body" size="sm">
+                {ingredient.name.trim() || `Ingredient ${ingredientIndex + 1}`}
+              </Text>
+            </label>
+          ))}
+          <Text as="span" variant="body" size="sm" className={styles.hint}>
+            ({imageCount} photo{imageCount === 1 ? "" : "s"})
+          </Text>
+        </div>
+      ) : null}
       <label className={styles.inlineSetting}>
         <Text as="span" variant="body" size="sm" className={formStyles.fieldLabel}>
           Clip length
@@ -257,6 +292,17 @@ export function ShotCard({
           disabled={!shot.approved || shot.still?.assetId == null || videoRunning || busy}
           onClick={onGenerateVideo}
         />
+        {canMakeHdr || hdrRunning || hdr ? (
+          <Button
+            appearance="neutral"
+            hierarchy="secondary"
+            size="sm"
+            label={hdrRunning ? "Making HDR…" : hdr ? "HDR ready" : "Make HDR"}
+            isLoading={hdrRunning}
+            disabled={hdr != null || hdrRunning || !canMakeHdr || final == null}
+            onClick={onMakeHdr}
+          />
+        ) : null}
       </div>
     </div>
   );
