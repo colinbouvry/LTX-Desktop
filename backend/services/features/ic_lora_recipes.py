@@ -35,6 +35,7 @@ from runtime_config.model_download_specs import (
 from runtime_config.offerings import resolve_offering_local_model_id
 from services.aspect_ratio import find_closest_aspect_ratio_option
 from services.features.lora_recipes import RecipeCreateError, require_catalog_runnable
+from services.features.multi_lora import resolve_lora_choices, wrap_sheet_scene_for_loras
 from services.lora_catalog import LoraCatalogProvider
 
 
@@ -367,8 +368,13 @@ def resolve_ic_lora_sheet_create(
     catalog: LoraCatalogProvider,
     models_dir: Path,
     hf_authenticated: bool,
+    device: str | None = None,
 ) -> tuple[IcLoraRecipe, IcLoraCatalogItem, IcLoraSynthesizedStoredParams]:
-    """Validate an image-list recipe create. The sheet loops at the selected rate, the catalog rate when none."""
+    """Validate an image-list recipe create. The sheet loops at the selected rate, the catalog rate when none.
+
+    Extra LoRAs (a style, a custom LoRA) are stored after the Ingredients one. Their
+    scaffolds wrap only the scene half of the prompt, not the sheet description.
+    """
     recipe, item = _recipe_item(recipe_id, catalog, kind="sheet")
     assert item.input is not None and item.input.max_count is not None
     if len(req.inputs.images) > item.input.max_count:
@@ -382,12 +388,20 @@ def resolve_ic_lora_sheet_create(
     audio_mode, loras = _resolve_checkpoint(
         item, req.params, models_dir=models_dir, hf_authenticated=hf_authenticated
     )
+    extras = resolve_lora_choices(
+        req.params.extraLoras,
+        catalog=catalog,
+        models_dir=models_dir,
+        device=device,
+        hf_authenticated=hf_authenticated,
+    )
     stored = IcLoraSynthesizedStoredParams.model_validate(
         {
-            **req.params.model_dump(exclude={"scale", "variantId"}),
+            **req.params.model_dump(exclude={"scale", "variantId", "extraLoras"}),
+            "prompt": wrap_sheet_scene_for_loras(req.params.prompt, extras),
             "fps": _catalog_fps(item, req.params.fps),
             "audioMode": audio_mode,
-            "loras": loras,
+            "loras": [*loras, *extras],
             # A still is a short silent run: store what runs, so the budget checks that.
             **({"duration": SHEET_FACE_SECONDS, "audioMode": "off"} if still else {}),
         }
@@ -443,6 +457,7 @@ def resolve_synthesized_ic_lora_create(
     models_dir: Path,
     hf_authenticated: bool,
     require_image: Callable[[str], tuple[int, int]],
+    device: str | None = None,
 ) -> tuple[IcLoraRecipe, IcLoraCatalogItem, IcLoraSynthesizedStoredParams]:
     """Validate a synthesized IC-LoRA create (a sheet or a track) and its image inputs."""
     if isinstance(req, CreateIcLoraSheetRequest):
@@ -454,6 +469,7 @@ def resolve_synthesized_ic_lora_create(
             catalog=catalog,
             models_dir=models_dir,
             hf_authenticated=hf_authenticated,
+            device=device,
         )
     image_size = require_image(req.inputs.image.assetId)
     return resolve_ic_lora_track_create(

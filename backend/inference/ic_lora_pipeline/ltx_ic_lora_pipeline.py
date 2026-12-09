@@ -62,6 +62,7 @@ class LTXIcLoraPipeline:
         duration_head_path: str | None = None,
         stage_2_ic_lora: bool = False,
         tiling: IcLoraTiling | None = None,
+        extra_loras: tuple[tuple[str, float], ...] = (),
     ) -> "LTXIcLoraPipeline":
         return LTXIcLoraPipeline(
             checkpoint_path=checkpoint_path,
@@ -77,6 +78,7 @@ class LTXIcLoraPipeline:
             duration_head_path=duration_head_path,
             stage_2_ic_lora=stage_2_ic_lora,
             tiling=tiling,
+            extra_loras=extra_loras,
         )
 
     def __init__(
@@ -95,6 +97,7 @@ class LTXIcLoraPipeline:
         duration_head_path: str | None = None,
         stage_2_ic_lora: bool = False,
         tiling: IcLoraTiling | None = None,
+        extra_loras: tuple[tuple[str, float], ...] = (),
     ) -> None:
         from ltx_core.loader import LoraPathStrengthAndSDOps
         from ltx_core.loader.sd_ops import LTXV_LORA_COMFY_RENAMING_MAP
@@ -107,6 +110,13 @@ class LTXIcLoraPipeline:
         self._tiling = tiling
         self._validate_lora_keys(lora_path)
         lora_entry = LoraPathStrengthAndSDOps(path=lora_path, strength=lora_strength, sd_ops=LTXV_LORA_COMFY_RENAMING_MAP)
+        # Plain LoRAs (a style, a custom LoRA) stacked on the IC-LoRA. They run where it runs.
+        extra_entries = [
+            LoraPathStrengthAndSDOps(path=path, strength=strength, sd_ops=LTXV_LORA_COMFY_RENAMING_MAP)
+            for path, strength in extra_loras
+        ]
+        for path, strength in extra_loras:
+            logger.info("[ic-lora] stacked LoRA %s at %.2f", Path(path).name, strength)
         self._checkpoint_path = checkpoint_path
         self._quantization = build_fp8_cast_policy(checkpoint_path) if device_supports_fp8(device) else None
         self.pipeline = TiledICLoraPipeline(
@@ -118,7 +128,7 @@ class LTXIcLoraPipeline:
                 duration_head_path=duration_head_path,
             ),
             spatial_upsampler_path=upsampler_path,
-            loras=[lora_entry],
+            loras=[lora_entry, *extra_entries],
             device=device,
             quantization=self._quantization,
             offload_mode=offload_mode,

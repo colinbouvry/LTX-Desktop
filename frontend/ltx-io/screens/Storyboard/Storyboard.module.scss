@@ -125,3 +125,83 @@
   flex-wrap: wrap;
   gap: var(--spacing-xs);
 }
+
+.options {
+  border-top: 1px solid var(--semantic-bg-tertiary);
+  padding-top: var(--spacing-xs);
+}
+
+.optionsSummary {
+  cursor: pointer;
+  color: var(--semantic-fg-secondary);
+  list-style-position: inside;
+}
+
+.optionsBody {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-md);
+  padding-top: var(--spacing-sm);
+}
+
+.optionGroup {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xs);
+}
+
+.optionGroupTitle {
+  color: var(--semantic-fg-primary);
+  font-weight: 600;
+}
+
+.checkboxRow {
+  display: flex;
+  align-items: center;
+  gap: var(--spacing-xs);
+  color: var(--semantic-fg-secondary);
+  cursor: pointer;
+}
+
+.numberInput {
+  @include text_style_body_md;
+
+  width: 110px;
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border: 1px solid transparent;
+  border-radius: var(--radius-md);
+  background: var(--semantic-bg-secondary);
+  color: var(--semantic-fg-primary);
+}
+
+.rangeInput {
+  min-width: 120px;
+  accent-color: var(--semantic-bg-brand-primary-enabled);
+}
+
+.loraRow {
+  display: flex;
+  flex-direction: column;
+  gap: var(--spacing-xxs);
+  padding: var(--spacing-xs) var(--spacing-sm);
+  border-radius: var(--radius-sm);
+  background: var(--semantic-bg-secondary);
+}
+
+.loraHeader {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--spacing-xs);
+}
+
+.loraName {
+  color: var(--semantic-fg-primary);
+}
+
+.loraControls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--spacing-sm);
+}

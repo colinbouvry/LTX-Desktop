@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Path, Query
 from api_types import (
     CreateAudioToVideoRequest,
     CreateCustomLoraRequest,
+    CreateMultiLoraRequest,
     IcLoraRecipeCreate,
     IcLoraTilePreflightRequest,
     IcLoraTilePreflightResponse,
@@ -188,6 +189,17 @@ def route_create_custom_lora(
     return handler.queued_generations.create_custom_lora(
         req, analytics_client="desktop"
     )
+
+
+@router.post(
+    "/generations/multi-lora",
+    response_model=Generation,
+    tags=["generations"],
+)
+def route_create_multi_lora(
+    req: CreateMultiLoraRequest, handler: AppHandler = Depends(get_state_service)
+) -> Generation:
+    return handler.queued_generations.create_multi_lora(req, analytics_client="desktop")
 
 
 @router.post(

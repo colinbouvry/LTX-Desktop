@@ -18,12 +18,14 @@ from api_types import (
     CreateAudioToVideoParams,
     IcLoraSheetInputs,
     IcLoraSynthesizedStoredParams,
+    LoraEntry,
     LTXLocalModelId,
     LTXVideoGenDuration,
     LTXVideoGenFps,
 )
 from runtime_config.budget_admission import RiskAllowance
 from runtime_config.model_download_specs import ltx_generation_bundle_on_disk
+from runtime_config.models_scanner import resolve_lora_ref
 from runtime_config.reject_reasons import PassShape
 from services.features.ic_lora_recipes import SHEET_FACE_SECONDS, IcLoraRecipe
 from services.features.video.audio_to_video import audio_duration_ms, run_local_a2v
@@ -56,6 +58,8 @@ _A2V_FPS: tuple[LTXVideoGenFps, ...] = (24, 25, 48, 50)
 _GENERATED_VIDEO_LABEL = "generated video:"
 
 FrameExtractor = Callable[[Path, Path, float], None]
+# Hydrates the refs of stored LoRA entries against the current models dir.
+LoraResolver = Callable[[list[LoraEntry]], list[LoraEntry]]
 
 # A still run's output: the image text-to-image makes too.
 STILL_OUTPUT_PLAN = OutputPlan(
@@ -149,10 +153,32 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
         recipe: IcLoraRecipe,
         video_generation: ReservedVideoGenerator | None = None,
         extract_still: FrameExtractor = _extract_still,
+        lora_resolver: LoraResolver | None = None,
     ) -> None:
         super().__init__(ic_lora, assets, models_dir, recipe=recipe)
         self._video_generation = video_generation
         self._extract_still = extract_still
+        self._lora_resolver = lora_resolver
+
+    def _extra_loras(self, params: IcLoraSynthesizedStoredParams) -> tuple[tuple[str, float], ...]:
+        """The (path, strength) of the LoRAs stored after the Ingredients one, such as a style."""
+        extras = list(params.loras[1:])
+        if not extras:
+            return ()
+        if self._lora_resolver is None:
+            raise CapabilityFailedError(
+                "Extra LoRAs are not available here", code="INVALID_GENERATION_SPEC"
+            )
+        models_dir = self._models_dir()
+        try:
+            return tuple(
+                (str(resolve_lora_ref(models_dir, entry.ref)), entry.scale)
+                for entry in self._lora_resolver(extras)
+            )
+        except ValueError as exc:
+            raise CapabilityFailedError(
+                "A LoRA of this run is no longer on this computer", code="LORA_NOT_DOWNLOADED"
+            ) from exc
 
     def prepare(
         self,
@@ -161,6 +187,8 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
         canvas: tuple[int, int],
         control: Path,
     ) -> SynthesizedJob:
+        # Before the sheet is written, so a missing LoRA leaves nothing behind.
+        extra_loras = self._extra_loras(params)
         image_paths = [
             require_existing_asset(
                 self._assets,
@@ -185,6 +213,7 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
             self.generate_request(self._recipe, params, canvas, input_path=str(sheet)),
             panel_paths=image_paths,
             control_path=sheet,
+            extra_loras=extra_loras,
         )
 
     def plan_outputs(self, generation: GenerationRecord) -> tuple[OutputPlan, ...]:

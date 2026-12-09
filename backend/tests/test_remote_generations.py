@@ -482,6 +482,7 @@ def test_remote_generation_openapi_is_queued_only(test_state) -> None:
         "/api/generations/ic-lora-recipes/{recipe_id}/preflight": ["post"],
         "/api/generations/image-to-video": ["post"],
         "/api/generations/keyframes": ["post"],
+        "/api/generations/multi-lora": ["post"],
         "/api/generations/recipes/{recipe_id}": ["post"],
         "/api/generations/recent-features": ["get"],
         "/api/generations/retake": ["post"],

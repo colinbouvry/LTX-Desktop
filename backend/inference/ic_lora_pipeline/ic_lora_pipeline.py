@@ -30,6 +30,7 @@ class IcLoraPipeline(Protocol):
         duration_head_path: str | None = None,
         stage_2_ic_lora: bool = False,
         tiling: IcLoraTiling | None = None,
+        extra_loras: tuple[tuple[str, float], ...] = (),
     ) -> "IcLoraPipeline":
         ...
 

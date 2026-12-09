@@ -1265,6 +1265,7 @@ class FakeIcLoraPipeline:
         duration_head_path: str | None = None,
         stage_2_ic_lora: bool = False,
         tiling: IcLoraTiling | None = None,
+        extra_loras: tuple[tuple[str, float], ...] = (),
     ) -> "FakeIcLoraPipeline":
         del (
             upsampler_path,
@@ -1282,6 +1283,7 @@ class FakeIcLoraPipeline:
         pipeline.last_lora_strength = lora_strength
         pipeline.last_stage_2_ic_lora = stage_2_ic_lora
         pipeline.last_tiling = tiling
+        pipeline.last_extra_loras = extra_loras
         pipeline.last_streaming_prefetch_count = streaming_prefetch_count
         pipeline.last_offload_mode = offload_mode
         pipeline.create_count += 1
@@ -1298,6 +1300,7 @@ class FakeIcLoraPipeline:
         self.last_lora_strength: float | None = None
         self.last_stage_2_ic_lora: bool | None = None
         self.last_tiling: IcLoraTiling | None = None
+        self.last_extra_loras: tuple[tuple[str, float], ...] = ()
         self.create_count: int = 0
 
     def generate(self, **kwargs: Any) -> None:

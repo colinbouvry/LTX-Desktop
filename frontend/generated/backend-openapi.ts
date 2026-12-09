@@ -1007,6 +1007,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/generations/multi-lora": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Route Create Multi Lora */
+        post: operations["route_create_multi_lora_api_generations_multi_lora_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/generations/recent-features": {
         parameters: {
             query?: never;
@@ -2620,6 +2637,16 @@ export interface components {
             contract_version: number;
             inputs?: components["schemas"]["LoraRecipeInputs"] | null;
             params: components["schemas"]["LoraRecipeParams"];
+        };
+        /** CreateMultiLoraRequest */
+        CreateMultiLoraRequest: {
+            /**
+             * Contract Version
+             * @default 1
+             */
+            contract_version: number;
+            inputs: components["schemas"]["LoraRecipeInputs"];
+            params: components["schemas"]["MultiLoraParams"];
         };
         /** CreateRetakeRequest */
         CreateRetakeRequest: {
@@ -4721,6 +4748,8 @@ export interface components {
              * @enum {integer}
              */
             duration: 2 | 3 | 4 | 5 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20;
+            /** Extraloras */
+            extraLoras?: components["schemas"]["LoraChoice"][];
             /** Fps */
             fps?: number | null;
             /**
@@ -5509,6 +5538,26 @@ export interface components {
             /** Trigger Placement */
             trigger_placement?: ("first_token" | "anywhere") | null;
         };
+        /**
+         * LoraChoice
+         * @description One adapter of a run that stacks several: a catalog LoRA (by recipe or catalog id), or a
+         *     saved custom LoRA. A catalog LoRA with a recipe gets the recipe's prompt scaffold.
+         */
+        LoraChoice: {
+            /** Catalogid */
+            catalogId?: string | null;
+            /** Customloraid */
+            customLoraId?: string | null;
+            /** Recipeid */
+            recipeId?: string | null;
+            /**
+             * Scale
+             * @default 1
+             */
+            scale: number;
+            /** Variantid */
+            variantId?: string | null;
+        };
         /** LoraDeleteRequest */
         LoraDeleteRequest: {
             /** Lora Id */
@@ -5928,6 +5977,78 @@ export interface components {
             driver_mib?: number | null;
             /** Recommended Max Mib */
             recommended_max_mib?: number | null;
+        };
+        /**
+         * MultiLoraParams
+         * @description An image-to-video run with several LoRAs stacked (catalog recipes and custom LoRAs).
+         *
+         *     Create wraps the prompt in each recipe's scaffold and stores ``loras`` with empty refs,
+         *     like a single recipe run. Execute hydrates every ref.
+         */
+        MultiLoraParams: {
+            /**
+             * Aspectratio
+             * @default auto
+             * @enum {string}
+             */
+            aspectRatio: "auto" | "21:9" | "16:9" | "3:2" | "4:3" | "1:1" | "4:5" | "9:16";
+            /**
+             * Cameramotion
+             * @default none
+             * @enum {string}
+             */
+            cameraMotion: "none" | "dolly_in" | "dolly_out" | "dolly_left" | "dolly_right" | "jib_up" | "jib_down" | "static" | "focus_shift";
+            /**
+             * Duration
+             * @default 5
+             */
+            duration: (2 | 3 | 4 | 5 | 6 | 8 | 10 | 12 | 14 | 16 | 18 | 20) | null;
+            /**
+             * Fps
+             * @default 24
+             * @enum {integer}
+             */
+            fps: 24 | 25 | 48 | 50;
+            /** Loras */
+            loras: components["schemas"]["LoraChoice"][];
+            /**
+             * Model
+             * @enum {string}
+             */
+            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            /** Nagalpha */
+            nagAlpha?: number | null;
+            /** Nagscale */
+            nagScale?: number | null;
+            /** Nagtau */
+            nagTau?: number | null;
+            /**
+             * Negativeprompt
+             * @default
+             */
+            negativePrompt: string;
+            /**
+             * Passshape
+             * @default auto
+             * @enum {string}
+             */
+            passShape: "auto" | "one_pass" | "parts";
+            /** Prompt */
+            prompt: string;
+            /**
+             * Promptprovenance
+             * @default typed
+             * @enum {string}
+             */
+            promptProvenance: "typed" | "enhanced";
+            /**
+             * Resolution
+             * @default 1080p
+             * @enum {string}
+             */
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            /** Seed */
+            seed?: number | null;
         };
         /**
          * OutpaintPads
@@ -9581,6 +9702,48 @@ export interface operations {
         requestBody: {
             content: {
                 "application/json": components["schemas"]["CreateKeyframesRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Generation"];
+                };
+            };
+            /** @description Client Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPErrorResponse"];
+                };
+            };
+            /** @description Server Error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPErrorResponse"];
+                };
+            };
+        };
+    };
+    route_create_multi_lora_api_generations_multi_lora_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateMultiLoraRequest"];
             };
         };
         responses: {

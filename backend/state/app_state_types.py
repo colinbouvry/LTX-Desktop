@@ -173,6 +173,8 @@ class ICLoraState:
     # Cache key: the catalog tiling. The tile size follows the canvas orientation, so the
     # pipeline sets the stage list per job. A pipeline built for another tiling cannot serve it.
     tiling: IcLoraTiling | None = None
+    # Cache key: plain LoRAs (path, strength) merged beside the IC-LoRA.
+    extra_loras: tuple[tuple[str, float], ...] = ()
 
 
 @dataclass

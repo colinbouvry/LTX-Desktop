@@ -23,6 +23,7 @@ from api_types import (
     CreateImageToVideoRequest,
     CreateKeyframesRequest,
     CreateLoraRecipeRequest,
+    CreateMultiLoraRequest,
     CreateExtendRequest,
     CreateRetakeRequest,
     CreateTextToImageRequest,
@@ -100,6 +101,7 @@ from services.features.custom_loras import (
     resolve_custom_lora_create,
 )
 from services.features.lora_recipes import RecipeCreateError, resolve_recipe_create
+from services.features.multi_lora import MULTI_LORA_FEATURE, resolve_multi_lora_create
 from services.lora_catalog import LoraCatalogProvider
 from services.store import Store
 from services.sqlite_store import collect_asset_ids
@@ -540,6 +542,37 @@ class QueuedGenerationHandler:
             generation_id=generation_id,
         )
 
+    def create_multi_lora(
+        self,
+        req: CreateMultiLoraRequest,
+        *,
+        analytics_client: AnalyticsClient | None = None,
+        analytics_requested_by: AnalyticsRequestedBy | None = None,
+        generation_id: str | None = None,
+    ) -> Generation:
+        """Create an image-to-video run with several LoRAs stacked (catalog and custom)."""
+        self._require_local_generation_possible()
+        try:
+            params, inputs = resolve_multi_lora_create(
+                req,
+                catalog=self._require_catalog(),
+                models_dir=self._models_dir(),
+                device=self._recipe_device(),
+                hf_authenticated=self._hf_authenticated(),
+            )
+        except RecipeCreateError as exc:
+            status = 404 if exc.code == "CUSTOM_LORA_NOT_FOUND" else 422
+            raise HTTPError(status, str(exc), code=exc.code) from exc
+        return self._enqueue_resolved_lora_run(
+            MULTI_LORA_FEATURE,
+            params,
+            inputs,
+            contract_version=req.contract_version,
+            analytics_client=analytics_client,
+            analytics_requested_by=analytics_requested_by,
+            generation_id=generation_id,
+        )
+
     def _enqueue_resolved_lora_run(
         self,
         feature: str,
@@ -874,6 +907,7 @@ class QueuedGenerationHandler:
                 models_dir=self._models_dir(),
                 hf_authenticated=self._hf_authenticated(),
                 require_image=self._require_image_size,
+                device=self._recipe_device(),
             )
         except RecipeCreateError as exc:
             raise _ic_lora_create_error(exc) from exc

@@ -763,6 +763,7 @@ export function createApiClient(fetchImpl: BackendFetch) {
 
     createImageToVideo: makeEndpointClient(fetchImpl, '/api/generations/image-to-video', 'post'),
     createKeyframes: makeEndpointClient(fetchImpl, '/api/generations/keyframes', 'post'),
+    createMultiLora: makeEndpointClient(fetchImpl, '/api/generations/multi-lora', 'post'),
 
     createLoraRecipe(
       recipeId: string,

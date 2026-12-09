@@ -576,6 +576,7 @@ class PipelinesHandler(StateHandlerBase):
         ltx_model_id: LTXLocalModelId | None = None,
         stage_2_ic_lora: bool = False,
         tiling: IcLoraTiling | None = None,
+        extra_loras: tuple[tuple[str, float], ...] = (),
     ) -> ICLoraState:
         self._install_text_patches_if_needed()
 
@@ -593,6 +594,7 @@ class PipelinesHandler(StateHandlerBase):
                 s.lora_path == lora_path
                 and s.stage_2_ic_lora == stage_2_ic_lora
                 and s.tiling == tiling
+                and s.extra_loras == extra_loras
                 and s.depth_model_path == depth_model_path
                 and s.lora_strength == lora_strength
                 and s.loading_mode == load_mode
@@ -621,6 +623,7 @@ class PipelinesHandler(StateHandlerBase):
                     duration_head_path=paths.duration_head_path,
                     stage_2_ic_lora=stage_2_ic_lora,
                     tiling=tiling,
+                    extra_loras=extra_loras,
                 )
                 depth_pipeline = (
                     self.create_depth_processor(depth_model_path)
@@ -639,6 +642,7 @@ class PipelinesHandler(StateHandlerBase):
                     video_vae_path=paths.video_vae_path,
                     stage_2_ic_lora=stage_2_ic_lora,
                     tiling=tiling,
+                    extra_loras=extra_loras,
                 )
 
             state = self._swap_gpu_pipeline(_create)

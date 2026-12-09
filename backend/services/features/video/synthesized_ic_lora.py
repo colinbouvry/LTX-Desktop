@@ -61,6 +61,8 @@ class SynthesizedJob:
     panel_paths: Sequence[str] = ()
     # Set when the job writes its control file at a shared path (such as a cached sheet).
     control_path: Path | None = None
+    # Resolved (path, strength) of plain LoRAs stacked on the IC-LoRA, such as a style.
+    extra_loras: tuple[tuple[str, float], ...] = ()
 
 
 class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
@@ -189,6 +191,7 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
                 explicit_generation_seed=params.seed is not None,
                 allowance=spec_risk_allowance(generation.spec),
                 panel_paths=job.panel_paths,
+                extra_loras=job.extra_loras,
             )
         except Exception as exc:
             if is_cancel_exception(exc):

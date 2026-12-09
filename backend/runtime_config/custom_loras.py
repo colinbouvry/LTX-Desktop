@@ -43,6 +43,8 @@ from api_types import (
 from runtime_config.models_scanner import is_ic_lora_file
 
 CUSTOM_LORAS_SUBDIR = Path("loras") / "custom"
+# Error code of a run whose custom LoRA weights are gone from this computer.
+CUSTOM_LORA_NOT_DOWNLOADED = "CUSTOM_LORA_NOT_DOWNLOADED"
 META_FILENAME = "meta.json"
 STAGING_DIRNAME = ".tmp"
 WEIGHTS_SUFFIX = ".safetensors"

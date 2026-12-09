@@ -103,6 +103,7 @@ class ReservedIcLoraGenerator(Protocol):
         high_res: bool = False,
         allowance: RiskAllowance | None = None,
         panel_paths: Sequence[str] = (),
+        extra_loras: Sequence[tuple[str, float]] = (),
     ) -> object: ...
 
     def recipe_run_frames(

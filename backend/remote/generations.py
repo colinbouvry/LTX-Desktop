@@ -17,6 +17,7 @@ from api_types import (
     IcLoraRecipeCreate,
     CreateExtendRequest,
     CreateImageToVideoRequest,
+    CreateMultiLoraRequest,
     CreateKeyframesRequest,
     CreateLoraRecipeRequest,
     CreateRetakeRequest,
@@ -215,6 +216,21 @@ def route_create_image_to_video(
         handler.queued_generations.create_image_to_video(
             req, analytics_client="remote"
         )
+    )
+
+
+@router.post(
+    "/generations/multi-lora",
+    response_model=RemoteGeneration,
+    tags=["generations"],
+)
+def route_create_multi_lora(
+    req: CreateMultiLoraRequest,
+    handler: AppHandler = Depends(get_state_service),
+    remote: RemoteContext = Depends(get_remote_context),
+) -> RemoteGeneration:
+    return remote.generation(
+        handler.queued_generations.create_multi_lora(req, analytics_client="remote")
     )
 
 

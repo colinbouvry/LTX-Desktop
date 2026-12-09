@@ -5,6 +5,7 @@ from collections.abc import Mapping
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from api_types import LoraEntry
+from runtime_config.custom_loras import CUSTOM_LORA_NOT_DOWNLOADED as CUSTOM_LORA_NOT_DOWNLOADED
 from services.features.video.image_to_video import ImageToVideoExecutor
 from services.features.video.text_to_video import TextToVideoExecutor
 from services.generation_queue.sessions import JobSession
@@ -12,7 +13,6 @@ from services.generation_queue.types import ExecutionOutcome, OutputAllocation, 
 from services.records import GenerationRecord
 
 CUSTOM_LORA_FEATURE = "custom-lora"
-CUSTOM_LORA_NOT_DOWNLOADED = "CUSTOM_LORA_NOT_DOWNLOADED"
 
 
 class _StoredLoras(BaseModel):

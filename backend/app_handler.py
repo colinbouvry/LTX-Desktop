@@ -79,6 +79,8 @@ from services.store import Store
 from services.records import LOCAL_LANE, GenerationRecord, UnavailableError
 from services.unavailable_store import UnavailableStore
 from services.generation_queue.registry import ExecutorRegistry
+from services.features.multi_lora import MULTI_LORA_FEATURE, make_any_lora_resolver
+from services.features.video.multi_lora_executor import MultiLoraExecutor
 from services.generation_queue.dispatcher import QueueDispatcher
 from services.generation_queue.lane_sessions import LaneJobSession
 from services.generation_queue.lane_slots import CountingLaneSlot
@@ -437,6 +439,16 @@ class AppHandler:
                     lora_resolver=custom_lora_resolver,
                 ),
             )
+            # Several LoRAs stacked on one image-to-video run (the Storyboard's shots).
+            any_lora_resolver = make_any_lora_resolver(
+                catalog=self._lora_catalog_provider,
+                models_dir=lambda: self.video_generation.models_dir,
+            )
+            executors[MULTI_LORA_FEATURE] = MultiLoraExecutor(
+                self.video_generation,
+                self._queued_asset_resolver,
+                any_lora_resolver,
+            )
             executors[AUDIO_TO_VIDEO_FEATURE] = AudioToVideoExecutor(
                 self.video_generation, self._queued_asset_resolver
             )
@@ -469,6 +481,7 @@ class AppHandler:
                         lambda: self.video_generation.models_dir,
                         recipe=recipe,
                         video_generation=self.video_generation,
+                        lora_resolver=any_lora_resolver,
                     )
                     continue
                 if recipe.kind != "video":

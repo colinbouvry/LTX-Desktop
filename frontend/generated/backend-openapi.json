@@ -2079,6 +2079,29 @@
         "title": "CreateLoraRecipeRequest",
         "type": "object"
       },
+      "CreateMultiLoraRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "contract_version": {
+            "default": 1,
+            "minimum": 1.0,
+            "title": "Contract Version",
+            "type": "integer"
+          },
+          "inputs": {
+            "$ref": "#/components/schemas/LoraRecipeInputs"
+          },
+          "params": {
+            "$ref": "#/components/schemas/MultiLoraParams"
+          }
+        },
+        "required": [
+          "params",
+          "inputs"
+        ],
+        "title": "CreateMultiLoraRequest",
+        "type": "object"
+      },
       "CreateRetakeRequest": {
         "additionalProperties": false,
         "properties": {
@@ -8254,6 +8277,14 @@
             "title": "Duration",
             "type": "integer"
           },
+          "extraLoras": {
+            "items": {
+              "$ref": "#/components/schemas/LoraChoice"
+            },
+            "maxItems": 3,
+            "title": "Extraloras",
+            "type": "array"
+          },
           "fps": {
             "anyOf": [
               {
@@ -10696,6 +10727,71 @@
         "title": "LoraCatalogItem",
         "type": "object"
       },
+      "LoraChoice": {
+        "additionalProperties": false,
+        "description": "One adapter of a run that stacks several: a catalog LoRA (by recipe or catalog id), or a\nsaved custom LoRA. A catalog LoRA with a recipe gets the recipe's prompt scaffold.",
+        "properties": {
+          "catalogId": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z0-9-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Catalogid"
+          },
+          "customLoraId": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z0-9-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Customloraid"
+          },
+          "recipeId": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "pattern": "^[a-z0-9-]+$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Recipeid"
+          },
+          "scale": {
+            "default": 1.0,
+            "maximum": 4.0,
+            "minimum": 0.0,
+            "title": "Scale",
+            "type": "number"
+          },
+          "variantId": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Variantid"
+          }
+        },
+        "title": "LoraChoice",
+        "type": "object"
+      },
       "LoraDeleteRequest": {
         "properties": {
           "lora_id": {
@@ -12046,6 +12142,198 @@
           "available"
         ],
         "title": "MpsMemoryResponse",
+        "type": "object"
+      },
+      "MultiLoraParams": {
+        "additionalProperties": false,
+        "description": "An image-to-video run with several LoRAs stacked (catalog recipes and custom LoRAs).\n\nCreate wraps the prompt in each recipe's scaffold and stores ``loras`` with empty refs,\nlike a single recipe run. Execute hydrates every ref.",
+        "properties": {
+          "aspectRatio": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "21:9",
+              "16:9",
+              "3:2",
+              "4:3",
+              "1:1",
+              "4:5",
+              "9:16"
+            ],
+            "title": "Aspectratio",
+            "type": "string"
+          },
+          "cameraMotion": {
+            "default": "none",
+            "enum": [
+              "none",
+              "dolly_in",
+              "dolly_out",
+              "dolly_left",
+              "dolly_right",
+              "jib_up",
+              "jib_down",
+              "static",
+              "focus_shift"
+            ],
+            "title": "Cameramotion",
+            "type": "string"
+          },
+          "duration": {
+            "anyOf": [
+              {
+                "enum": [
+                  2,
+                  3,
+                  4,
+                  5,
+                  6,
+                  8,
+                  10,
+                  12,
+                  14,
+                  16,
+                  18,
+                  20
+                ],
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": 5,
+            "title": "Duration"
+          },
+          "fps": {
+            "default": 24,
+            "enum": [
+              24,
+              25,
+              48,
+              50
+            ],
+            "title": "Fps",
+            "type": "integer"
+          },
+          "loras": {
+            "items": {
+              "$ref": "#/components/schemas/LoraChoice"
+            },
+            "maxItems": 4,
+            "minItems": 1,
+            "title": "Loras",
+            "type": "array"
+          },
+          "model": {
+            "enum": [
+              "ltx-2.3-fast",
+              "ltx-2.5-fast"
+            ],
+            "title": "Model",
+            "type": "string"
+          },
+          "nagAlpha": {
+            "anyOf": [
+              {
+                "maximum": 1.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nagalpha"
+          },
+          "nagScale": {
+            "anyOf": [
+              {
+                "maximum": 100.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nagscale"
+          },
+          "nagTau": {
+            "anyOf": [
+              {
+                "maximum": 10.0,
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nagtau"
+          },
+          "negativePrompt": {
+            "default": "",
+            "maxLength": 2000,
+            "title": "Negativeprompt",
+            "type": "string"
+          },
+          "passShape": {
+            "default": "auto",
+            "enum": [
+              "auto",
+              "one_pass",
+              "parts"
+            ],
+            "title": "Passshape",
+            "type": "string"
+          },
+          "prompt": {
+            "minLength": 1,
+            "title": "Prompt",
+            "type": "string"
+          },
+          "promptProvenance": {
+            "default": "typed",
+            "enum": [
+              "typed",
+              "enhanced"
+            ],
+            "title": "Promptprovenance",
+            "type": "string"
+          },
+          "resolution": {
+            "default": "1080p",
+            "enum": [
+              "270p",
+              "360p",
+              "540p",
+              "720p",
+              "1080p",
+              "1440p",
+              "2160p"
+            ],
+            "title": "Resolution",
+            "type": "string"
+          },
+          "seed": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Seed"
+          }
+        },
+        "required": [
+          "model",
+          "prompt",
+          "loras"
+        ],
+        "title": "MultiLoraParams",
         "type": "object"
       },
       "OutpaintPads": {
@@ -17894,6 +18182,57 @@
           }
         },
         "summary": "Route Create Keyframes",
+        "tags": [
+          "generations"
+        ]
+      }
+    },
+    "/api/generations/multi-lora": {
+      "post": {
+        "operationId": "route_create_multi_lora_api_generations_multi_lora_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateMultiLoraRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Generation"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Route Create Multi Lora",
         "tags": [
           "generations"
         ]

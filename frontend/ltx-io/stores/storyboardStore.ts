@@ -2,17 +2,23 @@ import { create } from "zustand";
 
 import {
   addShot,
+  clearEffectsFrom,
+  duplicateShot,
   editShot,
   emptyStoryboard,
   finishJob,
   moveShot,
   parseStoryboardDoc,
   removeShot,
+  setEffects,
+  startEffect,
   startStill,
   startVideo,
   toggleApproved,
+  setOwnStill,
   type StoryboardDoc,
-  type StoryboardShot,
+  type StoryboardEffectId,
+  type StoryboardShotPatch,
 } from "../screens/Storyboard/storyboardModel";
 
 const STORAGE_KEY = "ltx-desktop.storyboard.v1";
@@ -35,9 +41,14 @@ type StoryboardStore = {
   addShot: () => void;
   removeShot: (shotId: string) => void;
   moveShot: (shotId: string, offset: -1 | 1) => void;
-  editShot: (shotId: string, patch: Partial<Pick<StoryboardShot, "description" | "duration">>) => void;
+  duplicateShot: (shotId: string) => void;
+  editShot: (shotId: string, patch: StoryboardShotPatch) => void;
   startStill: (shotId: string, generationId: string) => void;
+  setOwnStill: (shotId: string, assetId: string) => void;
   startVideo: (shotId: string, generationId: string) => void;
+  setEffects: (shotId: string, effectIds: StoryboardEffectId[]) => void;
+  startEffect: (shotId: string, index: number, generationId: string, fromAssetId: string) => void;
+  clearEffectsFrom: (shotId: string, index: number) => void;
   finishJob: (generationId: string, assetId: string) => void;
   toggleApproved: (shotId: string) => void;
   reset: () => void;
@@ -56,9 +67,15 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
     addShot: () => apply((doc) => addShot(doc, newShotId())),
     removeShot: (shotId) => apply((doc) => removeShot(doc, shotId)),
     moveShot: (shotId, offset) => apply((doc) => moveShot(doc, shotId, offset)),
+    duplicateShot: (shotId) => apply((doc) => duplicateShot(doc, shotId, newShotId())),
     editShot: (shotId, patch) => apply((doc) => editShot(doc, shotId, patch)),
     startStill: (shotId, generationId) => apply((doc) => startStill(doc, shotId, generationId)),
+    setOwnStill: (shotId, assetId) => apply((doc) => setOwnStill(doc, shotId, assetId)),
     startVideo: (shotId, generationId) => apply((doc) => startVideo(doc, shotId, generationId)),
+    setEffects: (shotId, effectIds) => apply((doc) => setEffects(doc, shotId, effectIds)),
+    startEffect: (shotId, index, generationId, fromAssetId) =>
+      apply((doc) => startEffect(doc, shotId, index, generationId, fromAssetId)),
+    clearEffectsFrom: (shotId, index) => apply((doc) => clearEffectsFrom(doc, shotId, index)),
     finishJob: (generationId, assetId) => apply((doc) => finishJob(doc, generationId, assetId)),
     toggleApproved: (shotId) => apply((doc) => toggleApproved(doc, shotId)),
     reset: () => apply(() => emptyStoryboard()),

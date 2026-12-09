@@ -749,12 +749,15 @@ class IcLoraHandler(StateHandlerBase):
         high_res: bool = False,
         allowance: RiskAllowance | None = None,
         panel_paths: Sequence[str] = (),
+        extra_loras: Sequence[tuple[str, float]] = (),
     ) -> IcLoraGenerateResponse:
         """Local-only Home/Remote entry. The checkpoint id is required.
 
         The caller already holds the GPU slot and allocated ``output_path``.
         ``panel_paths`` are the ordered images of an image-list recipe. Automatic enhancement
         shows them to the rewrite. The request has no field for them, so a route cannot set them.
+        ``extra_loras`` are resolved (path, strength) pairs of plain LoRAs stacked on the IC-LoRA.
+        Like the panels, only a queued executor sets them.
         ``high_res`` runs the LoRA as tiles in windows, for the 1440p and 2160p cells.
         GenSpace ``generate()`` still reaches ``_generate_ic_lora`` under
         ``reserved_generation_start()``, where ``local_model_id`` may be unset.
@@ -772,6 +775,7 @@ class IcLoraHandler(StateHandlerBase):
             high_res=high_res,
             allowance=allowance,
             panel_paths=panel_paths,
+            extra_loras=extra_loras,
         )
 
     def _generate_ic_lora(
@@ -787,6 +791,7 @@ class IcLoraHandler(StateHandlerBase):
         high_res: bool = False,
         allowance: RiskAllowance | None = None,
         panel_paths: Sequence[str] = (),
+        extra_loras: Sequence[tuple[str, float]] = (),
     ) -> IcLoraGenerateResponse:
         assert req.ic_lora_id is not None
         ic_lora = self._catalog.get_ic_lora(req.ic_lora_id)
@@ -926,6 +931,7 @@ class IcLoraHandler(StateHandlerBase):
                 ltx_model_id=local_model_id,
                 stage_2_ic_lora=s.stage_2_ic_lora,
                 tiling=run_tiling,
+                extra_loras=tuple(extra_loras),
             )
             self._generation.start_generation(generation_id, ran=admitted.envelope)
             self._generation.update_progress("loading_model", 5, 0, 1)
@@ -1001,6 +1007,7 @@ class IcLoraHandler(StateHandlerBase):
                         ltx_model_id=local_model_id,
                         stage_2_ic_lora=s.stage_2_ic_lora,
                         tiling=run_tiling,
+                        extra_loras=tuple(extra_loras),
                     )
 
             self._text.prepare_text_encoding(

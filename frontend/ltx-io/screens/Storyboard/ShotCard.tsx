@@ -1,18 +1,26 @@
 import { Button } from "@ds/Button/Button";
 import { Text } from "@ds/Text/Text";
-import { ArrowDown, ArrowUp, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Trash2 } from "lucide-react";
 
 import { VideoPlayer } from "../../components/VideoView/VideoPlayer";
+import { useAsset } from "../../hooks/useAsset";
 import { staticFailureNotice } from "../../lib/staticFailureNotices";
 import type { Generation } from "../../lib/resultsFeedModel";
 import { isInFlightGeneration } from "../../lib/resultsFeedModel";
 import { useExploreRuntime } from "../../runtime/ExploreRuntime";
 import formStyles from "../Feature/FeatureFormView.module.scss";
+import { ShotOptions } from "./ShotOptions";
+import type { StoryboardCatalogs } from "./storyboardCatalogs";
 import {
   STORYBOARD_SHOT_DURATIONS,
+  finalClip,
   isVideoStale,
+  shotImages,
+  type StoryboardDoc,
+  type StoryboardEffectId,
   type StoryboardShot,
   type StoryboardShotDuration,
+  type StoryboardShotPatch,
 } from "./storyboardModel";
 import styles from "./Storyboard.module.scss";
 
@@ -37,45 +45,71 @@ function jobView(generation: Generation | undefined, hasJob: boolean, runningLab
 }
 
 export function ShotCard({
+  doc,
   index,
   count,
   shot,
-  stillGeneration,
-  videoGeneration,
+  catalogs,
+  generationById,
   canGenerateStill,
   busy,
   onEdit,
   onMove,
+  onDuplicate,
   onRemove,
   onGenerateStill,
+  onOwnStill,
   onToggleApproved,
   onGenerateVideo,
+  onSetEffects,
+  onRetryEffectsFrom,
 }: {
+  doc: StoryboardDoc;
   index: number;
   count: number;
   shot: StoryboardShot;
-  stillGeneration: Generation | undefined;
-  videoGeneration: Generation | undefined;
+  catalogs: StoryboardCatalogs;
+  generationById: Map<string, Generation>;
   canGenerateStill: boolean;
   busy: boolean;
-  onEdit: (patch: Partial<Pick<StoryboardShot, "description" | "duration">>) => void;
+  onEdit: (patch: StoryboardShotPatch) => void;
   onMove: (offset: -1 | 1) => void;
+  onDuplicate: () => void;
   onRemove: () => void;
   onGenerateStill: () => void;
+  onOwnStill: (assetId: string) => void;
   onToggleApproved: () => void;
   onGenerateVideo: () => void;
+  onSetEffects: (effectIds: StoryboardEffectId[]) => void;
+  onRetryEffectsFrom: (index: number) => void;
 }) {
   const runtime = useExploreRuntime();
-  const stillOutput = stillGeneration?.status === "succeeded" ? stillGeneration.outputs[0] : undefined;
-  const videoOutput = videoGeneration?.status === "succeeded" ? videoGeneration.outputs[0] : undefined;
-  const still = jobView(stillGeneration, shot.still != null, "Making the image…");
+  const ownStillId = shot.still != null && shot.still.generationId == null ? shot.still.assetId : null;
+  const ownStillQuery = useAsset(ownStillId);
+  const stillGeneration =
+    shot.still?.generationId != null ? generationById.get(shot.still.generationId) : undefined;
+  // The clip shown is the final one: after the effects when they are done.
+  const final = finalClip(doc, shot);
+  const videoGeneration = shot.video ? generationById.get(shot.video.generationId) : undefined;
+  const finalGeneration = final ? generationById.get(final.generationId) : undefined;
+  const stillOutput = ownStillId
+    ? ownStillQuery.data
+    : stillGeneration?.status === "succeeded"
+      ? stillGeneration.outputs[0]
+      : undefined;
+  const videoOutput = finalGeneration?.outputs.find((asset) => asset.id === final?.assetId);
+  const still = ownStillId
+    ? ({ kind: "done" } as const)
+    : jobView(stillGeneration, shot.still != null, "Making the image…");
   const video = jobView(videoGeneration, shot.video != null, "Making the clip…");
   const stillUrl = stillOutput ? runtime.mediaUrlForAsset(stillOutput) : null;
   const videoUrl = videoOutput ? runtime.mediaUrlForAsset(videoOutput) : null;
   const stillRunning = still.kind === "running";
   const videoRunning = video.kind === "running";
-  const stale = isVideoStale(shot);
+  const stale = isVideoStale(shot, doc);
   const hasDescription = shot.description.trim() !== "";
+  const hasImages = shotImages(doc, shot).length > 0;
+  const effectsPending = shot.effects.length > 0 && video.kind === "done" && !stale && final == null;
 
   return (
     <div className={styles.shotCard} data-approved={shot.approved || undefined}>
@@ -104,6 +138,15 @@ export function ShotCard({
             aria-label="Move shot down"
             disabled={index === count - 1}
             onClick={() => onMove(1)}
+          />
+          <Button
+            appearance="neutral"
+            hierarchy="plain"
+            size="sm"
+            isIconOnly
+            leftIcon={<Copy size={16} />}
+            aria-label="Duplicate shot"
+            onClick={onDuplicate}
           />
           <Button
             appearance="neutral"
@@ -157,7 +200,7 @@ export function ShotCard({
           )}
         </div>
         <div className={styles.mediaSlot}>
-          {videoUrl && !stale ? (
+          {videoUrl ? (
             <VideoPlayer src={videoUrl} label={`Shot ${index + 1} clip`} />
           ) : (
             <Text as="span" variant="body" size="sm" className={styles.mediaPlaceholder}>
@@ -166,12 +209,27 @@ export function ShotCard({
                 : video.kind === "failed"
                   ? video.message
                   : stale
-                    ? "The image changed: make the clip again."
-                    : "No clip yet"}
+                    ? "An image changed: make the clip again."
+                    : effectsPending
+                      ? "Applying effects…"
+                      : "No clip yet"}
             </Text>
           )}
         </div>
       </div>
+
+      <ShotOptions
+        doc={doc}
+        shot={shot}
+        catalogs={catalogs}
+        effectGenerations={shot.effects.map((step) =>
+          step.job ? generationById.get(step.job.generationId) : undefined,
+        )}
+        onEdit={onEdit}
+        onOwnStill={onOwnStill}
+        onSetEffects={onSetEffects}
+        onRetryEffectsFrom={onRetryEffectsFrom}
+      />
 
       <div className={styles.shotActions}>
         <Button
@@ -179,7 +237,7 @@ export function ShotCard({
           hierarchy="secondary"
           size="sm"
           label={shot.still ? "New image" : "Make image"}
-          disabled={!canGenerateStill || !hasDescription || stillRunning || busy}
+          disabled={!canGenerateStill || !hasImages || !hasDescription || stillRunning || busy}
           onClick={onGenerateStill}
         />
         <Button

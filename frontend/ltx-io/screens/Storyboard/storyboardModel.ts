@@ -16,7 +16,44 @@ export type StoryboardAspectRatio = (typeof STORYBOARD_ASPECT_RATIOS)[number];
 export type StoryboardResolution = (typeof STORYBOARD_RESOLUTIONS)[number];
 export type StoryboardShotDuration = (typeof STORYBOARD_SHOT_DURATIONS)[number];
 
+export const STORYBOARD_CLIP_MODELS = ["ltx-2.5-fast", "ltx-2.3-fast"] as const;
+export const STORYBOARD_FPS = [24, 25, 48, 50] as const;
+export const STORYBOARD_CAMERA_MOTIONS = [
+  "none",
+  "static",
+  "dolly_in",
+  "dolly_out",
+  "dolly_left",
+  "dolly_right",
+  "jib_up",
+  "jib_down",
+  "focus_shift",
+] as const;
+/** Video IC-LoRA effects that need nothing but the clip. They run in order after it. */
+export const STORYBOARD_EFFECTS = [
+  "refine-details",
+  "restore",
+  "deblur",
+  "decompression",
+  "colorization",
+  "day-to-night",
+] as const;
+/** Ingredients takes at most this many photos, common and per-shot together. */
+export const STORYBOARD_MAX_IMAGES = 10;
+/** The Ingredients still stacks at most this many LoRAs on top of its own. */
+export const STORYBOARD_MAX_IMAGE_LORAS = 3;
+/** A clip stacks at most this many LoRAs. */
+export const STORYBOARD_MAX_CLIP_LORAS = 4;
+export const STORYBOARD_DEFAULT_IMAGE_STRENGTH = 1.35;
+
+export type StoryboardClipModel = (typeof STORYBOARD_CLIP_MODELS)[number];
+export type StoryboardFps = (typeof STORYBOARD_FPS)[number];
+export type StoryboardCameraMotion = (typeof STORYBOARD_CAMERA_MOTIONS)[number];
+export type StoryboardEffectId = (typeof STORYBOARD_EFFECTS)[number];
+
 const DEFAULT_SHOT_DURATION: StoryboardShotDuration = 5;
+
+const assetRefSchema = z.object({ assetId: z.string() });
 
 /** A queued generation, and its output once it succeeds. */
 const jobSchema = z.object({
@@ -24,14 +61,61 @@ const jobSchema = z.object({
   assetId: z.string().nullable(),
 });
 
+/** The still of a shot: an Ingredients run, or the user's own image (no generation). */
+const stillSchema = z.object({
+  generationId: z.string().nullable(),
+  assetId: z.string().nullable(),
+});
+
+/** A LoRA of a shot: from the catalog or one of the user's saved LoRAs. */
+const shotLoraSchema = z.object({
+  source: z.enum(["catalog", "custom"]),
+  id: z.string(),
+  name: z.string(),
+  scale: z.number(),
+  // Also shapes the shot's image (a style). Camera-move LoRAs only touch the clip.
+  onImage: z.boolean(),
+  // Words the LoRA was trained on. They are added to the prompt.
+  trigger: z.string().default(""),
+});
+
+/** One effect of the chain: the run, and the clip it was given. A new input makes it out of date. */
+const effectStepSchema = z.object({
+  effectId: z.enum(STORYBOARD_EFFECTS),
+  job: jobSchema.extend({ fromAssetId: z.string() }).nullable(),
+});
+
 const shotSchema = z.object({
   id: z.string(),
   description: z.string(),
   duration: z.literal(STORYBOARD_SHOT_DURATIONS),
-  still: jobSchema.nullable(),
+  still: stillSchema.nullable(),
   approved: z.boolean(),
-  // The still the clip started from: a new still makes the clip out of date.
-  video: jobSchema.extend({ fromStillAssetId: z.string() }).nullable(),
+  // The still the clip started from (and ended on): a new still makes the clip out of date.
+  video: jobSchema
+    .extend({ fromStillAssetId: z.string(), toStillAssetId: z.string().nullable().default(null) })
+    .nullable(),
+  // Ingredients photos of this shot only, and whether the storyboard's photos come too.
+  images: z.array(assetRefSchema).default([]),
+  useCommonImages: z.boolean().default(true),
+  // Words for the image only (framing, pose), and for the clip only (what moves).
+  imageDetails: z.string().default(""),
+  motion: z.string().default(""),
+  negativePrompt: z.string().default(""),
+  imageStrength: z.number().default(STORYBOARD_DEFAULT_IMAGE_STRENGTH),
+  imageSeed: z.number().int().nullable().default(null),
+  loras: z.array(shotLoraSchema).default([]),
+  clipModel: z.enum(STORYBOARD_CLIP_MODELS).default("ltx-2.5-fast"),
+  fps: z.literal(STORYBOARD_FPS).default(24),
+  cameraMotion: z.enum(STORYBOARD_CAMERA_MOTIONS).default("none"),
+  // null keeps the storyboard's resolution.
+  resolution: z.enum(STORYBOARD_RESOLUTIONS).nullable().default(null),
+  clipSeed: z.number().int().nullable().default(null),
+  // The clip ends on the next shot's image, for a seamless cut.
+  endOnNextShot: z.boolean().default(false),
+  // A voice track: the clip is made from it, with the lips following.
+  voice: assetRefSchema.nullable().default(null),
+  effects: z.array(effectStepSchema).default([]),
 });
 
 const docSchema = z.object({
@@ -48,6 +132,31 @@ const docSchema = z.object({
 
 export type StoryboardJob = z.infer<typeof jobSchema>;
 export type StoryboardShot = z.infer<typeof shotSchema>;
+export type StoryboardShotLora = z.infer<typeof shotLoraSchema>;
+export type StoryboardEffectStep = z.infer<typeof effectStepSchema>;
+/** The per-shot settings the form edits. */
+export type StoryboardShotPatch = Partial<
+  Pick<
+    StoryboardShot,
+    | "description"
+    | "duration"
+    | "images"
+    | "useCommonImages"
+    | "imageDetails"
+    | "motion"
+    | "negativePrompt"
+    | "imageStrength"
+    | "imageSeed"
+    | "loras"
+    | "clipModel"
+    | "fps"
+    | "cameraMotion"
+    | "resolution"
+    | "clipSeed"
+    | "endOnNextShot"
+    | "voice"
+  >
+>;
 export type StoryboardDoc = z.infer<typeof docSchema>;
 
 export function emptyStoryboard(): StoryboardDoc {
@@ -83,15 +192,31 @@ function mapShot(
 }
 
 export function addShot(doc: StoryboardDoc, shotId: string): StoryboardDoc {
-  const shot: StoryboardShot = {
+  const shot = shotSchema.parse({
     id: shotId,
     description: "",
     duration: DEFAULT_SHOT_DURATION,
     still: null,
     approved: false,
     video: null,
-  };
+  });
   return { ...doc, shots: [...doc.shots, shot] };
+}
+
+/** A copy of a shot right after it, with its settings and none of its images or clips. */
+export function duplicateShot(doc: StoryboardDoc, shotId: string, newShotId: string): StoryboardDoc {
+  const index = doc.shots.findIndex((shot) => shot.id === shotId);
+  if (index < 0) return doc;
+  const source = doc.shots[index];
+  const copy: StoryboardShot = {
+    ...source,
+    id: newShotId,
+    still: null,
+    approved: false,
+    video: null,
+    effects: source.effects.map((step) => ({ effectId: step.effectId, job: null })),
+  };
+  return { ...doc, shots: [...doc.shots.slice(0, index + 1), copy, ...doc.shots.slice(index + 1)] };
 }
 
 export function removeShot(doc: StoryboardDoc, shotId: string): StoryboardDoc {
@@ -111,7 +236,7 @@ export function moveShot(doc: StoryboardDoc, shotId: string, offset: -1 | 1): St
 export function editShot(
   doc: StoryboardDoc,
   shotId: string,
-  patch: Partial<Pick<StoryboardShot, "description" | "duration">>,
+  patch: StoryboardShotPatch,
 ): StoryboardDoc {
   return mapShot(doc, shotId, (shot) => ({ ...shot, ...patch }));
 }
@@ -125,12 +250,40 @@ export function startStill(doc: StoryboardDoc, shotId: string, generationId: str
   }));
 }
 
-/** A clip is queued from the shot's current still. */
+/** The user's own image is the shot's still. It needs approving like a made one. */
+export function setOwnStill(doc: StoryboardDoc, shotId: string, assetId: string): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => ({
+    ...shot,
+    still: { generationId: null, assetId },
+    approved: false,
+  }));
+}
+
+/** The images a shot's clip starts and ends on: its still, and the next shot's when it ends there. */
+export function clipFrames(
+  doc: StoryboardDoc,
+  shot: StoryboardShot,
+): { start: string | null; end: string | null } {
+  const index = doc.shots.findIndex((candidate) => candidate.id === shot.id);
+  const next = index >= 0 ? doc.shots[index + 1] : undefined;
+  return {
+    start: shot.still?.assetId ?? null,
+    end: shot.endOnNextShot && shot.voice == null ? (next?.still?.assetId ?? null) : null,
+  };
+}
+
+/** A clip is queued from the shot's current still (and the next shot's, when it ends there). */
 export function startVideo(doc: StoryboardDoc, shotId: string, generationId: string): StoryboardDoc {
+  const target = doc.shots.find((shot) => shot.id === shotId);
+  if (!target) return doc;
+  const { start, end } = clipFrames(doc, target);
   return mapShot(doc, shotId, (shot) =>
-    shot.still?.assetId == null
+    start == null
       ? shot
-      : { ...shot, video: { generationId, assetId: null, fromStillAssetId: shot.still.assetId } },
+      : {
+          ...shot,
+          video: { generationId, assetId: null, fromStillAssetId: start, toStillAssetId: end },
+        },
   );
 }
 
@@ -146,6 +299,18 @@ export function finishJob(doc: StoryboardDoc, generationId: string, assetId: str
       changed = true;
       return { ...shot, video: { ...shot.video, assetId } };
     }
+    const stepIndex = shot.effects.findIndex(
+      (step) => step.job?.generationId === generationId && step.job.assetId !== assetId,
+    );
+    if (stepIndex >= 0) {
+      changed = true;
+      return {
+        ...shot,
+        effects: shot.effects.map((step, index) =>
+          index === stepIndex && step.job ? { ...step, job: { ...step.job, assetId } } : step,
+        ),
+      };
+    }
     return shot;
   });
   return changed ? { ...doc, shots } : doc;
@@ -158,9 +323,107 @@ export function toggleApproved(doc: StoryboardDoc, shotId: string): StoryboardDo
   );
 }
 
-/** The clip was made from an older still of this shot. */
-export function isVideoStale(shot: StoryboardShot): boolean {
-  return shot.video != null && shot.video.fromStillAssetId !== shot.still?.assetId;
+/**
+ * The clip was made from an older still of this shot. Without the board, only the start
+ * image is checked; with it, the end image (the next shot's) is checked too.
+ */
+export function isVideoStale(shot: StoryboardShot, doc?: StoryboardDoc): boolean {
+  if (shot.video == null) return false;
+  if (shot.video.fromStillAssetId !== shot.still?.assetId) return true;
+  if (doc == null) return false;
+  return (shot.video.toStillAssetId ?? null) !== clipFrames(doc, shot).end;
+}
+
+/** The finished, current clip of a shot, before effects. */
+function currentClip(doc: StoryboardDoc, shot: StoryboardShot): { generationId: string; assetId: string } | null {
+  return shot.video?.assetId != null && !isVideoStale(shot, doc)
+    ? { generationId: shot.video.generationId, assetId: shot.video.assetId }
+    : null;
+}
+
+/** What effect ``index`` of a shot takes: the clip, or the output of the effect before it. */
+function effectInput(doc: StoryboardDoc, shot: StoryboardShot, index: number): string | null {
+  if (index === 0) return currentClip(doc, shot)?.assetId ?? null;
+  const previous = shot.effects[index - 1];
+  return isEffectDone(doc, shot, index - 1) ? (previous.job?.assetId ?? null) : null;
+}
+
+/** The effect ran on the input it has now, and finished. */
+export function isEffectDone(doc: StoryboardDoc, shot: StoryboardShot, index: number): boolean {
+  const job = shot.effects[index]?.job;
+  return job != null && job.assetId != null && job.fromAssetId === effectInput(doc, shot, index);
+}
+
+/** The effect was queued on the input it has now and has not finished (or it failed). */
+export function isEffectStarted(doc: StoryboardDoc, shot: StoryboardShot, index: number): boolean {
+  const job = shot.effects[index]?.job;
+  return job != null && job.assetId == null && job.fromAssetId === effectInput(doc, shot, index);
+}
+
+/** The effects that can start now: per shot, the first one not run on its current input. */
+export function effectsReadyToRun(
+  doc: StoryboardDoc,
+): { shotId: string; index: number; effectId: StoryboardEffectId; inputAssetId: string }[] {
+  return doc.shots.flatMap((shot) => {
+    for (let index = 0; index < shot.effects.length; index += 1) {
+      if (isEffectDone(doc, shot, index)) continue;
+      if (isEffectStarted(doc, shot, index)) return [];
+      const inputAssetId = effectInput(doc, shot, index);
+      return inputAssetId == null
+        ? []
+        : [{ shotId: shot.id, index, effectId: shot.effects[index].effectId, inputAssetId }];
+    }
+    return [];
+  });
+}
+
+export function startEffect(
+  doc: StoryboardDoc,
+  shotId: string,
+  index: number,
+  generationId: string,
+  fromAssetId: string,
+): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => ({
+    ...shot,
+    effects: shot.effects.map((step, stepIndex) =>
+      stepIndex === index ? { ...step, job: { generationId, assetId: null, fromAssetId } } : step,
+    ),
+  }));
+}
+
+/** A new effect list. The steps before the first change keep their runs. */
+export function setEffects(doc: StoryboardDoc, shotId: string, effectIds: StoryboardEffectId[]): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => {
+    let same = true;
+    const effects = effectIds.map((effectId, index) => {
+      same = same && shot.effects[index]?.effectId === effectId;
+      return { effectId, job: same ? (shot.effects[index]?.job ?? null) : null };
+    });
+    return { ...shot, effects };
+  });
+}
+
+/** Forget the run of effect ``index`` and after, so they run again (after a failure). */
+export function clearEffectsFrom(doc: StoryboardDoc, shotId: string, index: number): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => ({
+    ...shot,
+    effects: shot.effects.map((step, stepIndex) => (stepIndex >= index ? { ...step, job: null } : step)),
+  }));
+}
+
+/** The final clip of a shot: after every effect, or none while the chain is unfinished. */
+export function finalClip(
+  doc: StoryboardDoc,
+  shot: StoryboardShot,
+): { generationId: string; assetId: string } | null {
+  const clip = currentClip(doc, shot);
+  if (clip == null || shot.effects.length === 0) return clip;
+  const last = shot.effects.length - 1;
+  const job = shot.effects[last].job;
+  return isEffectDone(doc, shot, last) && job?.assetId != null
+    ? { generationId: job.generationId, assetId: job.assetId }
+    : null;
 }
 
 /** Shots with a description and no still yet: what "Generate all images" queues. */
@@ -171,42 +434,71 @@ export function shotsNeedingStill(doc: StoryboardDoc): StoryboardShot[] {
 /** Approved shots whose clip is missing or older than the still: what "Generate all videos" queues. */
 export function shotsReadyForVideo(doc: StoryboardDoc): StoryboardShot[] {
   return doc.shots.filter(
-    (shot) => shot.approved && shot.still?.assetId != null && (shot.video == null || isVideoStale(shot)),
+    (shot) =>
+      shot.approved && shot.still?.assetId != null && (shot.video == null || isVideoStale(shot, doc)),
   );
 }
 
-/** The clips to put on the timeline, in shot order: each shot's finished, current clip. */
-export function timelineClips(doc: StoryboardDoc): { shotId: string; assetId: string }[] {
-  return doc.shots.flatMap((shot) =>
-    shot.video?.assetId != null && !isVideoStale(shot)
-      ? [{ shotId: shot.id, assetId: shot.video.assetId }]
-      : [],
-  );
+/** The clips to put on the timeline, in shot order: each shot's finished, current final clip. */
+export function timelineClips(
+  doc: StoryboardDoc,
+): { shotId: string; generationId: string; assetId: string }[] {
+  return doc.shots.flatMap((shot) => {
+    const clip = finalClip(doc, shot);
+    return clip ? [{ shotId: shot.id, ...clip }] : [];
+  });
 }
 
-/** Every generation the board follows, stills and clips. */
+/** Every generation the board follows: stills, clips, and effects. */
 export function trackedGenerationIds(doc: StoryboardDoc): string[] {
   return doc.shots.flatMap((shot) => [
-    ...(shot.still ? [shot.still.generationId] : []),
+    ...(shot.still?.generationId != null ? [shot.still.generationId] : []),
     ...(shot.video ? [shot.video.generationId] : []),
+    ...shot.effects.flatMap((step) => (step.job ? [step.job.generationId] : [])),
   ]);
+}
+
+/** The Ingredients photos of a shot's image: the storyboard's (when it uses them), then its own. */
+export function shotImages(doc: StoryboardDoc, shot: StoryboardShot): { assetId: string }[] {
+  const all = [...(shot.useCommonImages ? doc.characterImages : []), ...shot.images];
+  const seen = new Set<string>();
+  return all
+    .filter(({ assetId }) => (seen.has(assetId) ? false : (seen.add(assetId), true)))
+    .slice(0, STORYBOARD_MAX_IMAGES);
 }
 
 const DEFAULT_CHARACTER = "The main character, as shown in the reference images.";
 
-function withStyle(text: string, style: string): string {
-  const trimmedStyle = style.trim();
-  return trimmedStyle ? `${text.trim()} ${trimmedStyle}` : text.trim();
+function joinWords(...parts: string[]): string {
+  return parts
+    .map((part) => part.trim())
+    .filter((part) => part !== "")
+    .join(" ");
+}
+
+/** The trigger words of the LoRAs, the ones the prompt does not already hold. */
+function loraTriggers(loras: StoryboardShotLora[], prompt: string): string {
+  const lower = prompt.toLowerCase();
+  return joinWords(
+    ...loras.map((lora) => lora.trigger).filter((trigger) => !lower.includes(trigger.trim().toLowerCase())),
+  );
+}
+
+/** The LoRAs that shape the shot's image, in order, within the Ingredients limit. */
+export function imageLoras(shot: StoryboardShot): StoryboardShotLora[] {
+  return shot.loras.filter((lora) => lora.onImage).slice(0, STORYBOARD_MAX_IMAGE_LORAS);
 }
 
 /** The Ingredients prompt of a shot's still, in the recipe's two-part format. */
 export function stillPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
   const character = doc.characterDescription.trim() || DEFAULT_CHARACTER;
-  const scene = withStyle(shot.description, doc.style);
+  const base = joinWords(shot.description, shot.imageDetails, doc.style);
+  const scene = joinWords(base, loraTriggers(imageLoras(shot), base));
   return `Reference sheet: ${character} Generated video: ${scene} The character's face is clearly visible.`;
 }
 
 /** The image-to-video prompt of a shot: one continuous take of what happens from the still on. */
 export function videoPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
-  return withStyle(shot.description, doc.style);
+  const base = joinWords(shot.motion.trim() || shot.description, doc.style);
+  return joinWords(base, loraTriggers(shot.loras, base));
 }

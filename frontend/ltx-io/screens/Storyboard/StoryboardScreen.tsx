@@ -1,10 +1,14 @@
 import { Button } from "@ds/Button/Button";
 import { Text } from "@ds/Text/Text";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 
 import { useIcLoras } from "@/hooks/use-catalog";
 import { IC_LORA_SHEET_MAX_IMAGES } from "@/lib/ic-lora-recipes";
 
+import type { components } from "@/generated/backend-openapi";
+
+import { useCreateAudioToVideo } from "../../hooks/useCreateAudioToVideo";
+import { useCreateFeatureGeneration } from "../../hooks/useCreateFeatureGeneration";
 import { useCreateIcLoraRecipe } from "../../hooks/useCreateIcLoraRecipe";
 import { useCreateImageToVideo } from "../../hooks/useCreateImageToVideo";
 import { useGenerationDetails } from "../../hooks/useGenerationDetail";
@@ -17,10 +21,13 @@ import formStyles from "../Feature/FeatureFormView.module.scss";
 import { icLoraVariantId } from "../Feature/definitions/icLoraNormalize";
 import { ImageAssetsField } from "../Feature/fields/ImageAssetsField";
 import { ShotCard } from "./ShotCard";
+import { useStoryboardCatalogs } from "./storyboardCatalogs";
 import { useConfirmStoryboardAction } from "./useConfirmStoryboardAction";
 import {
   STORYBOARD_ASPECT_RATIOS,
   STORYBOARD_RESOLUTIONS,
+  effectsReadyToRun,
+  shotImages,
   shotsNeedingStill,
   shotsReadyForVideo,
   timelineClips,
@@ -29,8 +36,28 @@ import {
   type StoryboardResolution,
   type StoryboardShot,
 } from "./storyboardModel";
-import { STORYBOARD_MODEL, toStillCreateBody, toVideoCreateBody } from "./storyboardRequests";
+import {
+  STORYBOARD_MODEL,
+  toClipRequest,
+  toEffectCreateBody,
+  toStillCreateBody,
+} from "./storyboardRequests";
 import styles from "./Storyboard.module.scss";
+
+type CreateMultiLoraRequest = components["schemas"]["CreateMultiLoraRequest"];
+type CreateIcLoraRecipeRequest = components["schemas"]["CreateIcLoraRecipeRequest"];
+
+function useCreateMultiLora() {
+  return useCreateFeatureGeneration((api, body: CreateMultiLoraRequest) => api.createMultiLora(body));
+}
+
+/** An IC-LoRA video effect, by recipe id. */
+function useCreateEffect() {
+  return useCreateFeatureGeneration(
+    (api, { recipeId, body }: { recipeId: string; body: CreateIcLoraRecipeRequest }) =>
+      api.createIcLoraRecipe(recipeId, body),
+  );
+}
 
 function errorText(error: unknown): string {
   return error instanceof Error && error.message.trim() ? error.message : "Something went wrong.";
@@ -58,8 +85,13 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     .supported_models;
   const createStill = useCreateIcLoraRecipe("ingredients");
   const createVideo = useCreateImageToVideo();
+  const createMultiLora = useCreateMultiLora();
+  const createVoiceClip = useCreateAudioToVideo();
+  const createEffect = useCreateEffect();
+  const catalogs = useStoryboardCatalogs();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [effectTick, setEffectTick] = useState(0);
 
   const trackedIds = useMemo(() => trackedGenerationIds(doc), [doc]);
   const generations = useGenerationDetails(trackedIds);
@@ -74,8 +106,9 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     { model: STORYBOARD_MODEL, variant: "" },
     { specs: specsQuery.data, catalogVariants: controls.variants, supportedModels },
   );
-  const hasCharacter = doc.characterImages.length > 0;
-  const pendingStills = shotsNeedingStill(doc);
+  const hasCharacter =
+    doc.characterImages.length > 0 || doc.shots.some((shot) => shotImages(doc, shot).length > 0);
+  const pendingStills = shotsNeedingStill(doc).filter((shot) => shotImages(doc, shot).length > 0);
   const readyVideos = shotsReadyForVideo(doc);
   const clips = timelineClips(doc);
 
@@ -113,10 +146,64 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
         // Read the shot again: its still may have changed while earlier creates ran.
         const current = store().doc.shots.find((candidate) => candidate.id === shot.id);
         if (!current) continue;
-        const generation = await createVideo.mutateAsync(toVideoCreateBody(store().doc, current));
+        const request = toClipRequest(store().doc, current);
+        const generation =
+          request.kind === "audio-to-video"
+            ? await createVoiceClip.mutateAsync(request.body)
+            : request.kind === "multi-lora"
+              ? await createMultiLora.mutateAsync(request.body)
+              : await createVideo.mutateAsync(request.body);
         store().startVideo(current.id, generation.id);
       }
     });
+  }
+
+  // Effects start on their own once their input is ready: the clip, or the effect before.
+  // One create at a time; a key is never sent twice, so a re-render cannot queue it again.
+  const startedEffects = useRef(new Set<string>());
+  const effectRunning = useRef(false);
+  const effectsReady = useMemo(() => effectsReadyToRun(doc), [doc]);
+  useEffect(() => {
+    if (effectRunning.current) return;
+    const next = effectsReady.find((step) => {
+      const option = catalogs.effects.find((candidate) => candidate.id === step.effectId);
+      return (
+        option?.downloaded === true &&
+        !startedEffects.current.has(`${step.shotId}:${step.index}:${step.inputAssetId}`)
+      );
+    });
+    if (!next) return;
+    const key = `${next.shotId}:${next.index}:${next.inputAssetId}`;
+    const option = catalogs.effects.find((candidate) => candidate.id === next.effectId);
+    const shot = store().doc.shots.find((candidate) => candidate.id === next.shotId);
+    if (!shot || !option) return;
+    startedEffects.current.add(key);
+    effectRunning.current = true;
+    void createEffect
+      .mutateAsync({
+        recipeId: next.effectId,
+        body: toEffectCreateBody(store().doc, shot, next.effectId, next.inputAssetId, option.variantId),
+      })
+      .then((generation) => {
+        store().startEffect(next.shotId, next.index, generation.id, next.inputAssetId);
+      })
+      .catch((caught: unknown) => setError(errorText(caught)))
+      .finally(() => {
+        effectRunning.current = false;
+        // Look again for the next effect of another shot.
+        setEffectTick((tick) => tick + 1);
+      });
+  }, [effectsReady, catalogs.effects, createEffect, store, effectTick]);
+
+  function retryEffectsFrom(shotId: string, index: number) {
+    const shot = store().doc.shots.find((candidate) => candidate.id === shotId);
+    if (!shot) return;
+    for (const key of [...startedEffects.current]) {
+      if (key.startsWith(`${shotId}:`) && Number(key.split(":")[1]) >= index) {
+        startedEffects.current.delete(key);
+      }
+    }
+    store().clearEffectsFrom(shotId, index);
   }
 
   function sendToTimeline() {
@@ -125,11 +212,11 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     const missing = doc.shots.length - clips.length;
     const proceed = () =>
       void runBatch(async () => {
-        const timelineClipsWithAssets = clips.map(({ shotId, assetId }) => {
+        const timelineClipsWithAssets = clips.map(({ shotId, generationId, assetId }) => {
           const shot = doc.shots.find((candidate) => candidate.id === shotId);
-          const output = shot?.video
-            ? generationById.get(shot.video.generationId)?.outputs.find((asset) => asset.id === assetId)
-            : undefined;
+          const output = generationById
+            .get(generationId)
+            ?.outputs.find((asset) => asset.id === assetId);
           if (!shot || !output) throw new Error("A clip is still loading. Try again in a moment.");
           return { asset: output, prompt: shot.description };
         });
@@ -289,9 +376,9 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
                   Add your character's photos to start.
                 </Text>
               ) : null}
-              {error ?? controls.actionError ? (
+              {error ?? controls.actionError ?? catalogs.downloadError ? (
                 <Text as="p" variant="body" size="sm" className={formStyles.fieldError}>
-                  {error ?? controls.actionError}
+                  {error ?? controls.actionError ?? catalogs.downloadError}
                 </Text>
               ) : null}
               <Button
@@ -315,19 +402,24 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
               {doc.shots.map((shot, index) => (
                 <ShotCard
                   key={shot.id}
+                  doc={doc}
                   index={index}
                   count={doc.shots.length}
                   shot={shot}
-                  stillGeneration={shot.still ? generationById.get(shot.still.generationId) : undefined}
-                  videoGeneration={shot.video ? generationById.get(shot.video.generationId) : undefined}
-                  canGenerateStill={hasCharacter && controls.generateEnabled}
+                  catalogs={catalogs}
+                  generationById={generationById}
+                  canGenerateStill={controls.generateEnabled}
                   busy={busy}
                   onEdit={(patch) => store().editShot(shot.id, patch)}
                   onMove={(offset) => store().moveShot(shot.id, offset)}
+                  onDuplicate={() => store().duplicateShot(shot.id)}
                   onRemove={() => store().removeShot(shot.id)}
                   onGenerateStill={() => generateStills([shot])}
+                  onOwnStill={(assetId) => store().setOwnStill(shot.id, assetId)}
                   onToggleApproved={() => store().toggleApproved(shot.id)}
                   onGenerateVideo={() => generateVideos([shot])}
+                  onSetEffects={(effectIds) => store().setEffects(shot.id, effectIds)}
+                  onRetryEffectsFrom={(effectIndex) => retryEffectsFrom(shot.id, effectIndex)}
                 />
               ))}
             </div>

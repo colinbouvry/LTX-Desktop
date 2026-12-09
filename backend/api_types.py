@@ -2517,6 +2517,50 @@ class LoraRecipeInputs(BaseModel):
     endFrame: InputAssetRef | None = None
 
 
+MULTI_LORA_MAX_COUNT = 4
+
+
+class LoraChoice(BaseModel):
+    """One adapter of a run that stacks several: a catalog LoRA (by recipe or catalog id), or a
+    saved custom LoRA. A catalog LoRA with a recipe gets the recipe's prompt scaffold."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    recipeId: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$", max_length=64)
+    catalogId: str | None = Field(default=None, pattern=r"^[a-z0-9-]+$", max_length=64)
+    customLoraId: CustomLoraId | None = None
+    scale: float = Field(default=1.0, ge=0.0, le=4.0)
+    # A catalog variant id. None takes the installed one.
+    variantId: str | None = None
+
+    @model_validator(mode="after")
+    def _one_source(self) -> "LoraChoice":
+        named = [self.recipeId, self.catalogId, self.customLoraId]
+        if sum(source is not None for source in named) != 1:
+            raise ValueError("A LoRA choice names one of recipeId, catalogId or customLoraId")
+        return self
+
+
+class MultiLoraParams(_QueuedVideoParams):
+    """An image-to-video run with several LoRAs stacked (catalog recipes and custom LoRAs).
+
+    Create wraps the prompt in each recipe's scaffold and stores ``loras`` with empty refs,
+    like a single recipe run. Execute hydrates every ref.
+    """
+
+    prompt: NonEmptyPrompt
+    aspectRatio: LTXQueuedAspectRatio = "auto"
+    loras: list[LoraChoice] = Field(min_length=1, max_length=MULTI_LORA_MAX_COUNT)
+
+
+class CreateMultiLoraRequest(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+
+    params: MultiLoraParams
+    inputs: LoraRecipeInputs
+    contract_version: int = Field(default=1, ge=1)
+
+
 class CreateLoraRecipeRequest(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid")
 
@@ -3306,9 +3350,22 @@ class _IcLoraSheetShape(BaseModel):
 class IcLoraSheetParams(IcLoraRecipeParams, _IcLoraSheetShape):
     """Params of an image-list recipe (Ingredients). An omitted ``fps`` is the catalog rate."""
 
+    # Style LoRAs stacked on the Ingredients IC-LoRA. Create stores them after it in ``loras``
+    # and wraps the scene half of the prompt in their scaffolds.
+    extraLoras: list[LoraChoice] = Field(default_factory=list[LoraChoice], max_length=3)
+
 
 class IcLoraSynthesizedStoredParams(IcLoraRecipeStoredParams, _IcLoraSheetShape):
-    """Stored params of a run that makes its own control clip (a sheet or a track)."""
+    """Stored params of a run that makes its own control clip (a sheet or a track).
+
+    ``loras`` starts with the IC-LoRA. A sheet may stack up to three plain LoRAs after it.
+    """
+
+    @model_validator(mode="after")
+    def _require_one_catalog_lora(self) -> "IcLoraSynthesizedStoredParams":
+        if not 1 <= len(self.loras) <= 4 or not self.loras[0].catalogId:
+            raise ValueError("an IC-LoRA recipe spec starts with one catalog LoRA")
+        return self
 
 
 class IcLoraSheetInputs(BaseModel):
