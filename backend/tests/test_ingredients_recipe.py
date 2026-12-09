@@ -203,6 +203,35 @@ def test_create_rejects_an_image_as_the_lip_sync_audio(
     assert response.status_code == 422, response.text
 
 
+def test_create_refuses_a_still_with_a_voice(
+    client, test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    image = _register_image(client, _png(tmp_path / "a.png"))
+    speech = _register_image(client, _wav(tmp_path / "speech.wav"))
+    response = _create(
+        client, {"images": [{"assetId": image}], "audio": {"assetId": speech}}, output="still"
+    )
+    assert response.status_code == 422, response.text
+
+
+def test_create_stores_a_still_as_a_short_silent_run_whatever_duration_was_sent(
+    client, test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    image = _register_image(client, _png(tmp_path / "a.png"))
+    response = _create(client, {"images": [{"assetId": image}]}, duration=20, output="still")
+    assert response.status_code == 200, response.text
+    params = response.json()["spec"]["params"]
+    assert (params["output"], params["duration"], params["audioMode"]) == (
+        "still",
+        LIP_SYNC_FACE_SECONDS,
+        "off",
+    )
+
+
 def test_create_refuses_a_voice_too_short_for_the_lip_sync_step(
     client, test_state, fake_services, create_fake_model_files, tmp_path: Path
 ) -> None:
@@ -376,6 +405,7 @@ def _sheet_job(
     model: str = "ltx-2.5-fast",
     audio: Path | None = None,
     lip_sync_model: str = "fast",
+    output: str = "video",
 ) -> tuple[GenerationRecord, _Assets, tuple[OutputAllocation, ...]]:
     assets = [
         _image_asset(_png(tmp_path / f"p{index}.png", color=(40 * index + 10, 30, 30)), f"img{index}")
@@ -397,6 +427,7 @@ def _sheet_job(
         fps=fps,
         loras=[LoraEntry(ref="", scale=1.35, catalogId="ingredients")],
         lipSyncModel=lip_sync_model,
+        output=output,
     )
     generation = GenerationRecord(
         id="gen",
@@ -520,6 +551,55 @@ def test_the_voice_step_runs_the_chosen_model_and_the_face_step_stays_fast(
     executor.execute(generation, outputs, FakeJobSession())
     assert "distilled" in Path(fake_services.ic_lora_pipeline.last_checkpoint_path or "").name
     assert checkpoint in Path(fake_services.a2v_pipeline.create_checkpoints[-1]).name
+
+
+def test_a_still_run_outputs_a_png_taken_from_a_short_silent_clip_and_removes_the_clip(
+    test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    generation, assets, _ = _sheet_job(tmp_path, duration=8, fps=24, output="still")
+    stills: list[tuple[Path, Path, float]] = []
+
+    def extract_still(video: Path, still: Path, at_seconds: float) -> None:
+        assert video.exists()
+        stills.append((video, still, at_seconds))
+        _png(still)
+
+    executor = IcLoraSheetRecipeExecutor(
+        test_state.ic_lora,
+        assets,
+        lambda: test_state.config.default_models_dir,
+        recipe=IC_LORA_RECIPES["ingredients"],
+        video_generation=test_state.video_generation,
+        extract_still=extract_still,
+    )
+    [plan] = executor.plan_outputs(generation)
+    assert (plan.media_kind, plan.mime_type) == ("image", "image/png")
+    dest = tmp_path / "app_data" / "assets" / ".in-flight" / "out.png"
+    outputs = (OutputAllocation(plan=plan, asset_id="out", dest_path=str(dest)),)
+    executor.execute(generation, outputs, FakeJobSession())
+
+    face = fake_services.ic_lora_pipeline.generate_calls[-1]
+    assert face["num_frames"] == compute_num_frames(LIP_SYNC_FACE_SECONDS, 24)
+    assert face["mute_audio"] is True
+    [(video, still, at_seconds)] = stills
+    assert (still, at_seconds) == (dest, LIP_SYNC_STILL_AT_SECONDS)
+    assert dest.exists()
+    assert fake_services.a2v_pipeline.generate_calls == []
+    assert not video.exists() and not Path(f"{video}.gen.json").exists()
+
+
+def test_a_video_run_still_plans_a_video_output(
+    test_state, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    generation, assets, _ = _sheet_job(tmp_path, duration=8, fps=24)
+    executor = IcLoraSheetRecipeExecutor(
+        test_state.ic_lora, assets, lambda: test_state.config.default_models_dir, recipe=IC_LORA_RECIPES["ingredients"]
+    )
+    [plan] = executor.plan_outputs(generation)
+    assert plan.media_kind == "video"
 
 
 def test_a_run_without_a_voice_never_touches_audio_to_video(

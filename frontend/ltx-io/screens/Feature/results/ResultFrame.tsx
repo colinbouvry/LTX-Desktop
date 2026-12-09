@@ -236,6 +236,9 @@ export function ResultFrame({
           <>
             {asCutout ? (
               <CutoutResult src={mediaUrl} />
+            ) : output?.mime_type.startsWith("image/") ? (
+              // A still run (a Storyboard shot) outputs one image, not a clip.
+              <img src={mediaUrl} alt="" className={styles.stillOutput} />
             ) : (
               <VideoPlayer src={mediaUrl} />
             )}

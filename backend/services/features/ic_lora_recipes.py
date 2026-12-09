@@ -25,6 +25,7 @@ from api_types import (
     IcLoraVideoRecipeStoredParams,
     LoraEntry,
     LTXVideoGenAspectRatio,
+    LTXVideoGenDuration,
 )
 from runtime_config.ic_lora_job_budget import catalog_output_fps
 from runtime_config.model_download_specs import (
@@ -38,6 +39,9 @@ from services.lora_catalog import LoraCatalogProvider
 
 
 SynthesizedIcLoraKind = Literal["sheet", "track"]
+# A sheet run that only has to yield a still of the subject (a storyboard shot, or the face of
+# a voiced run) runs this long and silent.
+SHEET_FACE_SECONDS: LTXVideoGenDuration = 3
 IcLoraRecipeKind = Literal["video", "sheet", "track"]
 _KIND_INPUT: dict[IcLoraRecipeKind, str] = {
     "video": "a video",
@@ -372,6 +376,9 @@ def resolve_ic_lora_sheet_create(
             f"'{item.id}' takes at most {item.input.max_count} images.",
             code="INVALID_GENERATION_SPEC",
         )
+    still = req.params.output == "still"
+    if still and req.inputs.audio is not None:
+        raise RecipeCreateError("A still takes no voice.", code="INVALID_GENERATION_SPEC")
     audio_mode, loras = _resolve_checkpoint(
         item, req.params, models_dir=models_dir, hf_authenticated=hf_authenticated
     )
@@ -381,6 +388,8 @@ def resolve_ic_lora_sheet_create(
             "fps": _catalog_fps(item, req.params.fps),
             "audioMode": audio_mode,
             "loras": loras,
+            # A still is a short silent run: store what runs, so the budget checks that.
+            **({"duration": SHEET_FACE_SECONDS, "audioMode": "off"} if still else {}),
         }
     )
     return recipe, item, stored

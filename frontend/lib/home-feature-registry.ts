@@ -20,6 +20,7 @@ import { AudioToVideoFeatureScreen } from "@/ltx-io/screens/Feature/AudioToVideo
 import { ExtendFeatureScreen } from "@/ltx-io/screens/Feature/ExtendFeatureScreen";
 import { ImageToVideoFeatureScreen } from "@/ltx-io/screens/Feature/ImageToVideoFeatureScreen";
 import { KeyframesFeatureScreen } from "@/ltx-io/screens/Feature/KeyframesFeatureScreen";
+import { StoryboardScreen } from "@/ltx-io/screens/Storyboard/StoryboardScreen";
 import { makeIcLoraRecipeScreen } from "../views/home/IcLoraRecipePage.tsx";
 import { CustomLoraFeatureScreen } from "@/ltx-io/screens/Feature/CustomLoraFeatureScreen";
 import { CustomLoraRunScreen } from "@/ltx-io/screens/Feature/CustomLoraRunScreen";
@@ -67,6 +68,11 @@ export const HOME_FEATURE_REGISTRY = {
   },
   "audio-to-video": {
     screen: AudioToVideoFeatureScreen,
+    remote: true,
+  },
+  // Remote too: the board works on the phone; only "Send to timeline" needs the desktop.
+  storyboard: {
+    screen: StoryboardScreen,
     remote: true,
   },
   retake: {

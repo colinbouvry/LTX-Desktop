@@ -43,6 +43,7 @@ import { HistoryNavButtons } from "./HistoryNavButtons";
 import { PageHeader } from "./PageHeader";
 import { CautiousModePill } from "./CautiousModePill";
 import { useHistoryShortcuts } from "./useHistoryNav";
+import { useSendClipsToTimeline } from "./useSendClipsToTimeline";
 
 function DesktopHomeLayoutBody({
   rootElement,
@@ -55,6 +56,7 @@ function DesktopHomeLayoutBody({
     null,
   );
   const navigate = useNavigate();
+  const sendClipsToTimeline = useSendClipsToTimeline();
   const {
     localViable,
     modelsVersion,
@@ -122,6 +124,7 @@ function DesktopHomeLayoutBody({
           setSkip: (skip) => updateSettings({ skipBudgetRiskConfirm: skip }),
         },
       }),
+      sendClipsToTimeline,
       askAssistant: (id: string) => {
         setAssistantAttachment({ id });
         setAssistantOpen(true);
@@ -165,6 +168,7 @@ function DesktopHomeLayoutBody({
       updateSettings,
       selectAssistant,
       assistantSelectionPending,
+      sendClipsToTimeline,
     ],
   );
 

@@ -71,6 +71,7 @@ const optOutRegistry = {
   "image-to-video": { screen: HostStub, remote: false },
   keyframes: { screen: HostStub, remote: false },
   "audio-to-video": { screen: HostStub, remote: false },
+  storyboard: { screen: HostStub, remote: false },
   retake: { screen: HostStub, remote: false },
   extend: { screen: HostStub, remote: false },
   ...icLoraDesktopOnly,

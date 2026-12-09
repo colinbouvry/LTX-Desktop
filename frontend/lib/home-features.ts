@@ -106,6 +106,20 @@ export const FIRST_CLASS_HOME_FEATURES = [
     },
   },
   {
+    id: "storyboard",
+    path: paths.storyboard,
+    title: "Storyboard",
+    description: "Write a story shot by shot with the same character, then turn it into a sequence.",
+    // No Fetcher tool runs this feature.
+    fetcherTool: undefined,
+    listing: {
+      blurb:
+        "Plan a sequence shot by shot. Give your character's photos once, describe each shot, approve a still of every shot, then turn them into clips that land in order on a timeline.",
+      categories: "Workflow",
+      typeLabel: "Storyboard",
+    },
+  },
+  {
     id: "retake",
     path: paths.retake,
     title: "Retake",
@@ -155,7 +169,7 @@ const HOME_FEATURE_SECTION_DEFINITIONS = [
   {
     id: "workflows",
     heading: "Workflows",
-    featureIds: ["text-to-video", "image-to-video", "keyframes", "audio-to-video"],
+    featureIds: ["text-to-video", "image-to-video", "keyframes", "audio-to-video", "storyboard"],
   },
   {
     id: "vfx",

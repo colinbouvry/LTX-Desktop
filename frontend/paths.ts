@@ -4,6 +4,7 @@ export const paths = {
   imageToVideo: '/image-to-video',
   keyframes: '/keyframes',
   audioToVideo: '/audio-to-video',
+  storyboard: '/storyboard',
   retake: '/retake',
   extend: '/extend',
   dayToNight: '/day-to-night',

@@ -10,10 +10,11 @@ export function openProject(
     setCurrentTab: (tab: 'gen-space' | 'video-editor') => void
     navigate: (to: string) => void
   },
+  tab: 'gen-space' | 'video-editor' = 'gen-space',
 ) {
   recordRecentProjectId(projectId)
   deps.activateProject(projectId)
-  deps.setCurrentTab('gen-space')
+  deps.setCurrentTab(tab)
   deps.navigate(generatePath(paths.project, { projectId }))
 }
 

@@ -8328,6 +8328,15 @@
             "title": "Negativeprompt",
             "type": "string"
           },
+          "output": {
+            "default": "video",
+            "enum": [
+              "video",
+              "still"
+            ],
+            "title": "Output",
+            "type": "string"
+          },
           "prompt": {
             "default": "",
             "title": "Prompt",

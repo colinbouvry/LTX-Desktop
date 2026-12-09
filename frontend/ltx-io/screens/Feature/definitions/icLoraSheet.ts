@@ -188,6 +188,8 @@ export function createIcLoraSheetDefinition(
         scale: values.loraStrength,
         // Read only by a voiced run. Without a voice it stays the default.
         lipSyncModel: values.voice ? values.lipSyncModel : "fast",
+        // The Storyboard asks for stills. This form always makes a clip.
+        output: "video",
         ...(variantId ? { variantId } : {}),
         promptProvenance: "typed",
       },

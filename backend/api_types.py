@@ -3287,6 +3287,7 @@ class CreateIcLoraRecipeRequest(BaseModel):
 
 
 IcLoraLipSyncModel: TypeAlias = Literal["fast", "pro"]
+IcLoraSheetOutput: TypeAlias = Literal["video", "still"]
 
 
 class _IcLoraSheetShape(BaseModel):
@@ -3297,6 +3298,9 @@ class _IcLoraSheetShape(BaseModel):
     # The model of the audio-to-video step of a voiced sheet. The face step always runs the
     # fast model, the only one with the IC-LoRA. "pro" runs LTX 2.5 Pro, at 540p or higher.
     lipSyncModel: IcLoraLipSyncModel = "fast"
+    # "still" outputs one image of the subject instead of a clip: a short silent run, and the
+    # still taken from it. Storyboard shots start from these. A still takes no voice.
+    output: IcLoraSheetOutput = "video"
 
 
 class IcLoraSheetParams(IcLoraRecipeParams, _IcLoraSheetShape):

@@ -193,8 +193,25 @@ export type ExploreCustomLoraImport = {
   fileSize: (filePath: string) => Promise<number | null>;
 };
 
+/** One generated clip to lay on an editor timeline, and the prompt it came from. */
+export type ExploreTimelineClip = { asset: ExploreAsset; prompt: string };
+
+export type ExploreTimelineRequest = {
+  /** In timeline order. */
+  clips: ExploreTimelineClip[];
+  /** The project to add to. A missing or deleted one makes a new project named `projectName`. */
+  projectId: string | null;
+  projectName: string;
+  timelineName: string;
+};
+
 export type ExploreRuntime = {
   askAssistant?: (assetId: string) => void;
+  /**
+   * Desktop only: copy the clips into a project, lay them end to end on a timeline and open the
+   * editor. Resolves to the project id. `undefined` on Remote, which has no projects.
+   */
+  sendClipsToTimeline?: (request: ExploreTimelineRequest) => Promise<string>;
   assistantSettings?: ExploreAssistantSettings;
   modelsVersion: ExploreModelsVersion;
   /**

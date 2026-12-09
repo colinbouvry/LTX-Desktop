@@ -122,6 +122,11 @@ export const HOME_FEATURE_MEDIA: Record<GalleryHomeFeatureId, HomeFeatureMedia> 
     previewUrl: audioToVideoDiscoverPreviewUrl,
     posterUrl: audioToVideoDiscoverPosterUrl,
   },
+  // The multi-shot showreel clip: one story told across several shots.
+  storyboard: {
+    previewUrl: ltx25MultishotVideoUrl,
+    posterUrl: ltx25MultishotPosterUrl,
+  },
   retake: {
     previewUrl: retakeDiscoverPreviewUrl,
     posterUrl: retakeDiscoverPosterUrl,

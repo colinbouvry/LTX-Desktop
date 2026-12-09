@@ -25,7 +25,7 @@ from api_types import (
 from runtime_config.budget_admission import RiskAllowance
 from runtime_config.model_download_specs import ltx_generation_bundle_on_disk
 from runtime_config.reject_reasons import PassShape
-from services.features.ic_lora_recipes import IcLoraRecipe
+from services.features.ic_lora_recipes import SHEET_FACE_SECONDS, IcLoraRecipe
 from services.features.video.audio_to_video import audio_duration_ms, run_local_a2v
 from services.features.video.ic_lora_recipe import ReservedIcLoraGenerator
 from services.features.video.job_common import (
@@ -43,19 +43,27 @@ from services.features.video.synthesized_ic_lora import (
 )
 from services.features.video.text_to_video import ReservedVideoGenerator, require_video_output
 from services.generation_queue.sessions import JobSession
-from services.generation_queue.types import ExecutionOutcome, OutputAllocation
+from services.generation_queue.types import ExecutionOutcome, OutputAllocation, OutputPlan
 from services.records import GenerationRecord
 from services.video_frame import extract_frame_file
 from inference.errors import CapabilityFailedError
 
 # The face step only has to yield one good still, so it runs short and silent.
-LIP_SYNC_FACE_SECONDS: LTXVideoGenDuration = 3
+LIP_SYNC_FACE_SECONDS: LTXVideoGenDuration = SHEET_FACE_SECONDS
 # Where the still is taken: past the first frames, which can still be settling.
 LIP_SYNC_STILL_AT_SECONDS = 1.5
 _A2V_FPS: tuple[LTXVideoGenFps, ...] = (24, 25, 48, 50)
 _GENERATED_VIDEO_LABEL = "generated video:"
 
 FrameExtractor = Callable[[Path, Path, float], None]
+
+# A still run's output: the image text-to-image makes too.
+STILL_OUTPUT_PLAN = OutputPlan(
+    slot="output",
+    media_kind="image",
+    mime_type="image/png",
+    name="output.png",
+)
 
 
 def lip_sync_prompt(prompt: str) -> str:
@@ -179,6 +187,11 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
             control_path=sheet,
         )
 
+    def plan_outputs(self, generation: GenerationRecord) -> tuple[OutputPlan, ...]:
+        plans = super().plan_outputs(generation)
+        params = model_from_spec(generation.spec, "params", IcLoraSynthesizedStoredParams)
+        return (STILL_OUTPUT_PLAN,) if params.output == "still" else plans
+
     def execute(
         self,
         generation: GenerationRecord,
@@ -187,13 +200,15 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
     ) -> ExecutionOutcome:
         self.validate_params(generation.spec, contract_version=generation.contract_version)
         inputs = model_from_spec(generation.spec, "inputs", IcLoraSheetInputs)
+        params = model_from_spec(generation.spec, "params", IcLoraSynthesizedStoredParams)
+        if params.output == "still":
+            return self._execute_still(generation, params, inputs, outputs)
         if inputs.audio is None:
             return super().execute(generation, outputs, session)
         if self._video_generation is None:
             raise CapabilityFailedError(
                 "Lip sync is not available here", code="INVALID_GENERATION_SPEC"
             )
-        params = model_from_spec(generation.spec, "params", IcLoraSynthesizedStoredParams)
         audio = require_existing_asset(
             self._assets,
             inputs.audio.assetId,
@@ -243,4 +258,34 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
         finally:
             # The IC-LoRA handler writes a provenance sidecar beside every clip it makes.
             for leftover in (face_clip, Path(f"{face_clip}.gen.json"), still):
+                leftover.unlink(missing_ok=True)
+
+    def _execute_still(
+        self,
+        generation: GenerationRecord,
+        params: IcLoraSynthesizedStoredParams,
+        inputs: IcLoraSheetInputs,
+        outputs: tuple[OutputAllocation, ...],
+    ) -> ExecutionOutcome:
+        """One image of the subject: a short silent run, and the still taken from it."""
+        dest = Path(require_video_output(outputs).dest_path)
+        face_clip = dest.with_name(f"{dest.stem}-face.mp4")
+        try:
+            self.run_ic_lora(
+                generation,
+                params.model_copy(
+                    update={"duration": LIP_SYNC_FACE_SECONDS, "audioMode": "off"}
+                ),
+                inputs,
+                face_clip,
+            )
+            try:
+                self._extract_still(face_clip, dest, LIP_SYNC_STILL_AT_SECONDS)
+            except Exception as exc:
+                raise CapabilityFailedError(
+                    "could not take a still from the face clip"
+                ) from exc
+            return ExecutionOutcome()
+        finally:
+            for leftover in (face_clip, Path(f"{face_clip}.gen.json")):
                 leftover.unlink(missing_ok=True)

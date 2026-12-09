@@ -4746,6 +4746,12 @@ export interface components {
              */
             negativePrompt: string;
             /**
+             * Output
+             * @default video
+             * @enum {string}
+             */
+            output: "video" | "still";
+            /**
              * Prompt
              * @default
              */
