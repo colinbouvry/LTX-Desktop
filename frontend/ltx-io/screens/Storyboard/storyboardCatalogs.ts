@@ -45,6 +45,11 @@ const RECIPE_MODE_BY_CATALOG_ID = new Map<string, string>(
 );
 
 const EFFECT_NAMES: Record<StoryboardEffectId, string> = {
+  "extend-end": "Extend: add seconds after",
+  "extend-start": "Extend: add seconds before",
+  retake: "Retake: redo a part",
+  "clean-plate": "Clean Plate: remove people and cars",
+  "water-simulation": "Water: add rain, a river, splashes",
   "upscale-4k": "Upscale to 4K",
   "refine-details": "Refine Details",
   restore: "Restore",
@@ -94,6 +99,8 @@ export function useStoryboardCatalogs(): StoryboardCatalogs {
     () =>
       STORYBOARD_EFFECTS.flatMap((id) => {
         const catalogId = EFFECT_RECIPE_ID[id];
+        // Extend and Retake run on the base model: nothing to download.
+        if (catalogId == null) return [{ id, name: EFFECT_NAMES[id], downloaded: true, variantId: null }];
         const item = icLoraCatalog.icLoras.find((entry) => entry.ic_lora.id === catalogId);
         if (!item) return [];
         const variant = item.ic_lora.download.variants?.find((candidate) =>
@@ -116,7 +123,8 @@ export function useStoryboardCatalogs(): StoryboardCatalogs {
       if (option.source === "catalog") void loraCatalog.downloadLora(option.id);
     },
     downloadEffect: (option) => {
-      void icLoraCatalog.downloadIcLora(EFFECT_RECIPE_ID[option.id], option.variantId ?? undefined);
+      const catalogId = EFFECT_RECIPE_ID[option.id];
+      if (catalogId != null) void icLoraCatalog.downloadIcLora(catalogId, option.variantId ?? undefined);
     },
     downloadProgress: (source, id, variantId) => {
       const key = catalogVariantKey(id, variantId ?? undefined);

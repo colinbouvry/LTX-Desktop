@@ -75,6 +75,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/assets/{asset_id}/extract-frame": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Route Extract Frame */
+        post: operations["route_extract_frame_api_assets__asset_id__extract_frame_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/assets/{asset_id}/thumbnail/bytes": {
         parameters: {
             query?: never;
@@ -3541,6 +3558,14 @@ export interface components {
             resolution?: components["schemas"]["TargetResolution"] | null;
             /** Video Path */
             video_path: string;
+        };
+        /**
+         * ExtractFrameRequest
+         * @description One frame of a video as a new image asset. ``atSec`` None takes the last frame.
+         */
+        ExtractFrameRequest: {
+            /** Atsec */
+            atSec?: number | null;
         };
         /** FailureRow */
         FailureRow: {
@@ -7256,6 +7281,50 @@ export interface operations {
             cookie?: never;
         };
         requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Asset"];
+                };
+            };
+            /** @description Client Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPErrorResponse"];
+                };
+            };
+            /** @description Server Error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPErrorResponse"];
+                };
+            };
+        };
+    };
+    route_extract_frame_api_assets__asset_id__extract_frame_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ExtractFrameRequest"];
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

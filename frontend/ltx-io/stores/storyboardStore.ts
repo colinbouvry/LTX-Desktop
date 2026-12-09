@@ -7,6 +7,9 @@ import {
   removeIngredient,
   setHdr,
   toggleShotIngredient,
+  addTurnaroundViews,
+  closeTurnaround,
+  startTurnaround,
   clearEffectsFrom,
   duplicateShot,
   editShot,
@@ -16,6 +19,7 @@ import {
   parseStoryboardDoc,
   removeShot,
   setEffects,
+  editEffectStep,
   startEffect,
   startStill,
   startVideo,
@@ -23,6 +27,7 @@ import {
   setOwnStill,
   type StoryboardDoc,
   type StoryboardEffectId,
+  type StoryboardEffectStep,
   type StoryboardIngredient,
   type StoryboardShotPatch,
 } from "../screens/Storyboard/storyboardModel";
@@ -53,6 +58,9 @@ type StoryboardStore = {
   removeIngredient: (ingredientId: string) => void;
   toggleShotIngredient: (shotId: string, ingredientId: string) => void;
   setHdr: (shotId: string, fromAssetId: string, assetId: string) => void;
+  startTurnaround: (ingredientId: string, generationId: string, sourceAssetId: string, views: number) => void;
+  addTurnaroundViews: (ingredientId: string, generationId: string, assetIds: string[]) => void;
+  closeTurnaround: (ingredientId: string, generationId: string) => void;
   addShot: () => void;
   removeShot: (shotId: string) => void;
   moveShot: (shotId: string, offset: -1 | 1) => void;
@@ -62,6 +70,11 @@ type StoryboardStore = {
   setOwnStill: (shotId: string, assetId: string) => void;
   startVideo: (shotId: string, generationId: string) => void;
   setEffects: (shotId: string, effectIds: StoryboardEffectId[]) => void;
+  editEffectStep: (
+    shotId: string,
+    index: number,
+    patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>,
+  ) => void;
   startEffect: (shotId: string, index: number, generationId: string, fromAssetId: string) => void;
   clearEffectsFrom: (shotId: string, index: number) => void;
   finishJob: (generationId: string, assetId: string) => void;
@@ -85,6 +98,12 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
     toggleShotIngredient: (shotId, ingredientId) =>
       apply((doc) => toggleShotIngredient(doc, shotId, ingredientId)),
     setHdr: (shotId, fromAssetId, assetId) => apply((doc) => setHdr(doc, shotId, fromAssetId, assetId)),
+    startTurnaround: (ingredientId, generationId, sourceAssetId, views) =>
+      apply((doc) => startTurnaround(doc, ingredientId, generationId, sourceAssetId, views)),
+    addTurnaroundViews: (ingredientId, generationId, assetIds) =>
+      apply((doc) => addTurnaroundViews(doc, ingredientId, generationId, assetIds)),
+    closeTurnaround: (ingredientId, generationId) =>
+      apply((doc) => closeTurnaround(doc, ingredientId, generationId)),
     addShot: () => apply((doc) => addShot(doc, newShotId())),
     removeShot: (shotId) => apply((doc) => removeShot(doc, shotId)),
     moveShot: (shotId, offset) => apply((doc) => moveShot(doc, shotId, offset)),
@@ -94,6 +113,7 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
     setOwnStill: (shotId, assetId) => apply((doc) => setOwnStill(doc, shotId, assetId)),
     startVideo: (shotId, generationId) => apply((doc) => startVideo(doc, shotId, generationId)),
     setEffects: (shotId, effectIds) => apply((doc) => setEffects(doc, shotId, effectIds)),
+    editEffectStep: (shotId, index, patch) => apply((doc) => editEffectStep(doc, shotId, index, patch)),
     startEffect: (shotId, index, generationId, fromAssetId) =>
       apply((doc) => startEffect(doc, shotId, index, generationId, fromAssetId)),
     clearEffectsFrom: (shotId, index) => apply((doc) => clearEffectsFrom(doc, shotId, index)),

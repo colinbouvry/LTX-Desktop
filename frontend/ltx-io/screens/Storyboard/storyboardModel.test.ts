@@ -5,6 +5,8 @@ import {
   LEGACY_INGREDIENT_ID,
   addIngredient,
   addShot,
+  addTurnaroundViews,
+  editEffectStep,
   editIngredient,
   editShot,
   effectsReadyToRun,
@@ -20,14 +22,18 @@ import {
   shotsReadyForVideo,
   startEffect,
   startStill,
+  startTurnaround,
   startVideo,
+  trackedGenerationIds,
+  turnaroundTimes,
+  turnaroundsToExtract,
   timelineClips,
   toggleApproved,
   toggleShotIngredient,
   type StoryboardDoc,
   type StoryboardShotLora,
 } from "./storyboardModel.ts";
-import { toClipRequest, toStillCreateBody } from "./storyboardRequests.ts";
+import { toClipRequest, toEffectRequest, toStillCreateBody } from "./storyboardRequests.ts";
 
 /** A board of shots that each have an approved, finished still and a finished clip from it. */
 function boardWithClips(ids: string[]): StoryboardDoc {
@@ -135,7 +141,13 @@ describe("storyboard model", () => {
     });
     const doc = parseStoryboardDoc(saved);
     assert.deepEqual(doc.ingredients, [
-      { id: LEGACY_INGREDIENT_ID, name: "Character", description: "Elise, freckles.", images: [{ assetId: "face" }] },
+      {
+        id: LEGACY_INGREDIENT_ID,
+        name: "Character",
+        description: "Elise, freckles.",
+        images: [{ assetId: "face" }],
+        turnaround: null,
+      },
     ]);
     // The old shot keeps its photos and gets the default settings.
     assert.deepEqual(shotImages(doc, doc.shots[0]), [{ assetId: "face" }]);
@@ -238,5 +250,101 @@ describe("storyboard model", () => {
     const voiced = toClipRequest(doc, doc.shots[0]);
     assert.equal(voiced.kind, "audio-to-video");
     assert.deepEqual(voiced.body.inputs, { audio: { assetId: "speech" }, startFrame: { assetId: "still-a" } });
+  });
+  it("takes the views along the turnaround clip, the last one on its final frame", () => {
+    assert.deepEqual(turnaroundTimes(3, 5), [1.67, 3.33, null]);
+    assert.deepEqual(turnaroundTimes(1, 5), [null]);
+  });
+
+  it("adds the views to the ingredient's photos once, within ten, and ignores a replaced run", () => {
+    let doc = addIngredient(emptyStoryboard(), "elise");
+    const photos = Array.from({ length: 8 }, (_, index) => ({ assetId: `photo-${index}` }));
+    doc = editIngredient(doc, "elise", { images: photos });
+    doc = startTurnaround(doc, "elise", "turn-1", "photo-0", 2);
+    doc = startTurnaround(doc, "elise", "turn-2", "photo-0", 2);
+    // The first run was replaced: its views are not added.
+    assert.equal(addTurnaroundViews(doc, "elise", "turn-1", ["old-1"]), doc);
+
+    doc = addTurnaroundViews(doc, "elise", "turn-2", ["photo-1", "view-1", "view-2", "view-3"]);
+    const ingredient = doc.ingredients[0];
+    assert.deepEqual(
+      ingredient.images.map(({ assetId }) => assetId),
+      [...photos.map(({ assetId }) => assetId), "view-1", "view-2"],
+    );
+    assert.equal(ingredient.turnaround?.done, true);
+  });
+
+  it("waits for a turnaround clip, then hands it over once for its views", () => {
+    let doc = addIngredient(emptyStoryboard(), "elise");
+    doc = editIngredient(doc, "elise", { images: [{ assetId: "face" }] });
+    doc = startTurnaround(doc, "elise", "turn-1", "face", 3);
+    assert.deepEqual(turnaroundsToExtract(doc), []);
+    assert.deepEqual(trackedGenerationIds(doc), ["turn-1"]);
+
+    doc = finishJob(doc, "turn-1", "turn-clip");
+    assert.deepEqual(turnaroundsToExtract(doc), [
+      { ingredientId: "elise", generationId: "turn-1", assetId: "turn-clip", views: 3 },
+    ]);
+    doc = addTurnaroundViews(doc, "elise", "turn-1", ["v1", "v2", "v3"]);
+    assert.deepEqual(turnaroundsToExtract(doc), []);
+    assert.deepEqual(trackedGenerationIds(doc), []);
+  });
+
+  it("keeps an effect's words when the chain is reordered, and runs again from the one edited", () => {
+    let doc = setEffects(boardWithClips(["a"]), "a", ["water-simulation", "deblur", "upscale-4k"]);
+    doc = editEffectStep(doc, "a", 0, { text: "Heavy rain." });
+    doc = startEffect(doc, "a", 0, "fx-gen-1", "video-a");
+    doc = finishJob(doc, "fx-gen-1", "fx-1");
+    doc = startEffect(doc, "a", 1, "fx-gen-2", "fx-1");
+    doc = finishJob(doc, "fx-gen-2", "fx-2");
+
+    // Editing the second step keeps the first run and clears the second and third.
+    const edited = editEffectStep(doc, "a", 1, { text: "Crisp." });
+    assert.deepEqual(
+      edited.shots[0].effects.map((step) => step.job?.generationId ?? null),
+      ["fx-gen-1", null, null],
+    );
+
+    const reordered = setEffects(doc, "a", ["deblur", "water-simulation", "upscale-4k"]);
+    const water = reordered.shots[0].effects[1];
+    assert.equal(water.effectId, "water-simulation");
+    assert.equal(water.text, "Heavy rain.");
+    assert.equal(water.job, null);
+  });
+
+  it("sends Extend, Retake, Water and 4K to the route and settings each needs", () => {
+    let doc = setEffects(boardWithClips(["a"]), "a", ["extend-start", "retake", "water-simulation", "upscale-4k"]);
+    doc = editEffectStep(doc, "a", 0, { seconds: 40, text: "She walks in." });
+    doc = editEffectStep(doc, "a", 1, { start: 1.5, seconds: 3 });
+    const shot = doc.shots[0];
+    const request = (index: number) => toEffectRequest(doc, shot, shot.effects[index], "clip", null);
+
+    const extend = request(0);
+    assert.equal(extend.kind, "extend");
+    if (extend.kind === "extend") {
+      assert.equal(extend.body.params.mode, "start");
+      // Extend adds at most 20 seconds.
+      assert.equal(extend.body.params.duration, 20);
+      assert.match(extend.body.params.prompt ?? "", /^She walks in\./);
+    }
+    const retake = request(1);
+    assert.equal(retake.kind, "retake");
+    if (retake.kind === "retake") {
+      assert.equal(retake.body.params.startTime, 1.5);
+      assert.equal(retake.body.params.duration, 3);
+    }
+    const water = request(2);
+    assert.equal(water.kind, "ic-lora");
+    if (water.kind === "ic-lora") {
+      assert.equal(water.recipeId, "water-simulation");
+      // Nothing written: a light rain rather than an empty prompt.
+      assert.match(water.body.params.prompt ?? "", /rain/);
+    }
+    const upscale = request(3);
+    assert.equal(upscale.kind, "ic-lora");
+    if (upscale.kind === "ic-lora") {
+      assert.equal(upscale.recipeId, "refine-details");
+      assert.equal(upscale.body.params.resolution, "2160p");
+    }
   });
 });

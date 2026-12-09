@@ -29,16 +29,28 @@ export const STORYBOARD_CAMERA_MOTIONS = [
   "jib_down",
   "focus_shift",
 ] as const;
-/** Video IC-LoRA effects that need nothing but the clip. They run in order after it. */
+/**
+ * What can run on a finished clip, one after the other: video IC-LoRA effects, and the edits
+ * that make it longer (extend) or redo a part of it (retake).
+ */
 export const STORYBOARD_EFFECTS = [
-  "upscale-4k",
-  "refine-details",
+  "extend-end",
+  "extend-start",
+  "retake",
+  "clean-plate",
+  "water-simulation",
+  "day-to-night",
+  "colorization",
   "restore",
   "deblur",
   "decompression",
-  "colorization",
-  "day-to-night",
+  "refine-details",
+  "upscale-4k",
 ] as const;
+/** The edits among them: no LoRA to download, and they take a length (and a start). */
+export const STORYBOARD_EDIT_EFFECTS = ["extend-end", "extend-start", "retake"] as const;
+export const EXTEND_SECONDS = { min: 2, max: 20, default: 4 } as const;
+export const RETAKE_SECONDS = { min: 2, max: 10, default: 2 } as const;
 /** Ingredients takes at most this many photos, common and per-shot together. */
 export const STORYBOARD_MAX_IMAGES = 10;
 /** The Ingredients still stacks at most this many LoRAs on top of its own. */
@@ -51,6 +63,7 @@ export type StoryboardClipModel = (typeof STORYBOARD_CLIP_MODELS)[number];
 export type StoryboardFps = (typeof STORYBOARD_FPS)[number];
 export type StoryboardCameraMotion = (typeof STORYBOARD_CAMERA_MOTIONS)[number];
 export type StoryboardEffectId = (typeof STORYBOARD_EFFECTS)[number];
+export type StoryboardEditEffectId = (typeof STORYBOARD_EDIT_EFFECTS)[number];
 
 const DEFAULT_SHOT_DURATION: StoryboardShotDuration = 5;
 
@@ -80,9 +93,17 @@ const shotLoraSchema = z.object({
   trigger: z.string().default(""),
 });
 
-/** One effect of the chain: the run, and the clip it was given. A new input makes it out of date. */
+/**
+ * One effect of the chain: its own words and timing, the run, and the clip it was given. A new
+ * input makes the run out of date.
+ */
 const effectStepSchema = z.object({
   effectId: z.enum(STORYBOARD_EFFECTS),
+  // What the effect should do or show (the water, what happens next, the new take).
+  text: z.string().default(""),
+  // Extend: seconds added. Retake: seconds redone, from ``start``.
+  seconds: z.number().default(EXTEND_SECONDS.default),
+  start: z.number().default(0),
   job: jobSchema.extend({ fromAssetId: z.string() }).nullable(),
 });
 
@@ -132,12 +153,24 @@ function migrateShot(raw: unknown): unknown {
 
 const migratedShotSchema = z.preprocess(migrateShot, shotSchema);
 
+/**
+ * A short clip that turns the ingredient around from one of its photos. Once it is done, frames
+ * taken along it (three-quarter, profile…) are added to the ingredient's photos.
+ */
+const turnaroundSchema = jobSchema.extend({
+  sourceAssetId: z.string(),
+  views: z.number().int(),
+  // The frames were added to the photos (or the attempt failed): nothing more to do.
+  done: z.boolean(),
+});
+
 /** A character, a prop, a place…: its photos and the words that describe it. */
 const ingredientSchema = z.object({
   id: z.string(),
   name: z.string(),
   description: z.string(),
   images: z.array(assetRefSchema),
+  turnaround: turnaroundSchema.nullable().default(null),
 });
 
 /** The id the photos of a storyboard saved before named ingredients get. */
@@ -176,6 +209,7 @@ export type StoryboardJob = z.infer<typeof jobSchema>;
 export type StoryboardShot = z.infer<typeof shotSchema>;
 export type StoryboardShotLora = z.infer<typeof shotLoraSchema>;
 export type StoryboardIngredient = z.infer<typeof ingredientSchema>;
+export type StoryboardTurnaround = z.infer<typeof turnaroundSchema>;
 export type StoryboardEffectStep = z.infer<typeof effectStepSchema>;
 /** The per-shot settings the form edits. */
 export type StoryboardShotPatch = Partial<
@@ -256,7 +290,7 @@ export function duplicateShot(doc: StoryboardDoc, shotId: string, newShotId: str
     still: null,
     approved: false,
     video: null,
-    effects: source.effects.map((step) => ({ effectId: step.effectId, job: null })),
+    effects: source.effects.map((step) => ({ ...step, job: null })),
     hdr: null,
   };
   return { ...doc, shots: [...doc.shots.slice(0, index + 1), copy, ...doc.shots.slice(index + 1)] };
@@ -333,6 +367,12 @@ export function startVideo(doc: StoryboardDoc, shotId: string, generationId: str
 /** Records the output of a finished still or clip. A generation the board no longer holds is ignored. */
 export function finishJob(doc: StoryboardDoc, generationId: string, assetId: string): StoryboardDoc {
   let changed = false;
+  const ingredients = doc.ingredients.map((ingredient) => {
+    const turnaround = ingredient.turnaround;
+    if (turnaround?.generationId !== generationId || turnaround.assetId === assetId) return ingredient;
+    changed = true;
+    return { ...ingredient, turnaround: { ...turnaround, assetId } };
+  });
   const shots = doc.shots.map((shot) => {
     if (shot.still?.generationId === generationId && shot.still.assetId !== assetId) {
       changed = true;
@@ -356,7 +396,7 @@ export function finishJob(doc: StoryboardDoc, generationId: string, assetId: str
     }
     return shot;
   });
-  return changed ? { ...doc, shots } : doc;
+  return changed ? { ...doc, ingredients, shots } : doc;
 }
 
 /** Approve or un-approve a shot. Only a shot with a finished still can be approved. */
@@ -435,16 +475,55 @@ export function startEffect(
   }));
 }
 
-/** A new effect list. The steps before the first change keep their runs. */
+export function isEditEffect(effectId: StoryboardEffectId): boolean {
+  return (STORYBOARD_EDIT_EFFECTS as readonly string[]).includes(effectId);
+}
+
+function newEffectStep(effectId: StoryboardEffectId): StoryboardEffectStep {
+  return {
+    effectId,
+    text: "",
+    seconds: effectId === "retake" ? RETAKE_SECONDS.default : EXTEND_SECONDS.default,
+    start: 0,
+    job: null,
+  };
+}
+
+/**
+ * A new effect list. The steps before the first change keep their runs; a step moved or kept
+ * keeps its words and timing.
+ */
 export function setEffects(doc: StoryboardDoc, shotId: string, effectIds: StoryboardEffectId[]): StoryboardDoc {
   return mapShot(doc, shotId, (shot) => {
     let same = true;
+    const unused = [...shot.effects];
     const effects = effectIds.map((effectId, index) => {
       same = same && shot.effects[index]?.effectId === effectId;
-      return { effectId, job: same ? (shot.effects[index]?.job ?? null) : null };
+      if (same) {
+        unused.splice(unused.indexOf(shot.effects[index]), 1);
+        return shot.effects[index];
+      }
+      const kept = unused.findIndex((step) => step.effectId === effectId);
+      const step = kept >= 0 ? unused.splice(kept, 1)[0] : newEffectStep(effectId);
+      return { ...step, job: null };
     });
     return { ...shot, effects };
   });
+}
+
+/** New words or timing for one step: it and the steps after it run again. */
+export function editEffectStep(
+  doc: StoryboardDoc,
+  shotId: string,
+  index: number,
+  patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>,
+): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => ({
+    ...shot,
+    effects: shot.effects.map((step, stepIndex) =>
+      stepIndex === index ? { ...step, ...patch, job: null } : stepIndex > index ? { ...step, job: null } : step,
+    ),
+  }));
 }
 
 /** Forget the run of effect ``index`` and after, so they run again (after a failure). */
@@ -512,17 +591,26 @@ export function timelineClips(
   });
 }
 
-/** Every generation the board follows: stills, clips, and effects. */
+/** Every generation the board follows: ingredient views being made, stills, clips, and effects. */
 export function trackedGenerationIds(doc: StoryboardDoc): string[] {
-  return doc.shots.flatMap((shot) => [
+  const turnarounds = doc.ingredients.flatMap((ingredient) =>
+    ingredient.turnaround && !ingredient.turnaround.done ? [ingredient.turnaround.generationId] : [],
+  );
+  return [...turnarounds, ...doc.shots.flatMap((shot) => [
     ...(shot.still?.generationId != null ? [shot.still.generationId] : []),
     ...(shot.video ? [shot.video.generationId] : []),
     ...shot.effects.flatMap((step) => (step.job ? [step.job.generationId] : [])),
-  ]);
+  ])];
 }
 
 export function addIngredient(doc: StoryboardDoc, ingredientId: string): StoryboardDoc {
-  const ingredient: StoryboardIngredient = { id: ingredientId, name: "", description: "", images: [] };
+  const ingredient: StoryboardIngredient = {
+    id: ingredientId,
+    name: "",
+    description: "",
+    images: [],
+    turnaround: null,
+  };
   return { ...doc, ingredients: [...doc.ingredients, ingredient] };
 }
 
@@ -626,4 +714,100 @@ export function stillPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
 export function videoPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
   const base = joinWords(shot.motion.trim() || shot.description, doc.style);
   return joinWords(base, loraTriggers(shot.loras, base));
+}
+
+/** How long the turnaround clip runs. */
+export const TURNAROUND_SECONDS = 5;
+export const TURNAROUND_DEFAULT_VIEWS = 3;
+export const TURNAROUND_MAX_VIEWS = 6;
+
+/** How many new views an ingredient can still take: its photos stop at the Ingredients limit. */
+export function turnaroundRoom(ingredient: StoryboardIngredient): number {
+  return Math.max(0, Math.min(TURNAROUND_MAX_VIEWS, STORYBOARD_MAX_IMAGES - ingredient.images.length));
+}
+
+/**
+ * Where the views are taken along the clip: evenly after its start (the start is the photo it
+ * came from), the last one on its final frame (null).
+ */
+export function turnaroundTimes(views: number, durationSec: number = TURNAROUND_SECONDS): (number | null)[] {
+  const count = Math.max(1, Math.floor(views));
+  return Array.from({ length: count }, (_, index) =>
+    index === count - 1 ? null : Math.round(((index + 1) * durationSec * 100) / count) / 100,
+  );
+}
+
+/** The image-to-video prompt that turns the ingredient from facing the camera to its profile. */
+export function turnaroundPrompt(ingredient: StoryboardIngredient): string {
+  const name = ingredient.name.trim();
+  const description = ingredient.description.trim().replace(/[.\s]+$/, "");
+  const subject = (name && description ? `${name}, ${description}` : name || description) || "The subject";
+  return (
+    // Asked for plainly ("slowly turn"), the model reaches the profile in under two seconds and
+    // the later views are all profiles. Pacing the turn over the whole shot spreads the angles.
+    `${subject}. They turn their head and shoulders very slowly and steadily, and the turn lasts ` +
+    "the whole shot: at the start they face the camera, halfway through they are at a " +
+    "three-quarter view, and only at the very end do they reach a full side profile. The camera " +
+    "does not move. Same face, same clothes, neutral expression. The background and the lighting " +
+    "stay the same."
+  );
+}
+
+/** A turnaround clip was queued for an ingredient; it replaces any earlier one. */
+export function startTurnaround(
+  doc: StoryboardDoc,
+  ingredientId: string,
+  generationId: string,
+  sourceAssetId: string,
+  views: number,
+): StoryboardDoc {
+  return editIngredient(doc, ingredientId, {
+    turnaround: { generationId, assetId: null, sourceAssetId, views, done: false },
+  });
+}
+
+/** Ingredients whose turnaround clip is finished and whose views are not taken yet. */
+export function turnaroundsToExtract(
+  doc: StoryboardDoc,
+): { ingredientId: string; generationId: string; assetId: string; views: number }[] {
+  return doc.ingredients.flatMap((ingredient) => {
+    const turnaround = ingredient.turnaround;
+    if (!turnaround || turnaround.done || turnaround.assetId == null) return [];
+    return [
+      {
+        ingredientId: ingredient.id,
+        generationId: turnaround.generationId,
+        assetId: turnaround.assetId,
+        views: turnaround.views,
+      },
+    ];
+  });
+}
+
+/**
+ * Adds the views taken from a turnaround to the ingredient's photos (new ones only, within the
+ * limit) and closes the turnaround. A turnaround that was replaced meanwhile is left alone.
+ */
+export function addTurnaroundViews(
+  doc: StoryboardDoc,
+  ingredientId: string,
+  generationId: string,
+  assetIds: string[],
+): StoryboardDoc {
+  const ingredient = doc.ingredients.find((candidate) => candidate.id === ingredientId);
+  const turnaround = ingredient?.turnaround;
+  if (!ingredient || turnaround?.generationId !== generationId) return doc;
+  const known = new Set(ingredient.images.map((image) => image.assetId));
+  const added = assetIds.filter((assetId) => (known.has(assetId) ? false : (known.add(assetId), true)));
+  return editIngredient(doc, ingredientId, {
+    images: [...ingredient.images, ...added.map((assetId) => ({ assetId }))].slice(0, STORYBOARD_MAX_IMAGES),
+    turnaround: { ...turnaround, done: true },
+  });
+}
+
+/** Gives up on a turnaround (its clip failed or its frames could not be taken). */
+export function closeTurnaround(doc: StoryboardDoc, ingredientId: string, generationId: string): StoryboardDoc {
+  const turnaround = doc.ingredients.find((candidate) => candidate.id === ingredientId)?.turnaround;
+  if (turnaround?.generationId !== generationId) return doc;
+  return editIngredient(doc, ingredientId, { turnaround: { ...turnaround, done: true } });
 }

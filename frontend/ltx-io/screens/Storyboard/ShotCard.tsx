@@ -20,6 +20,7 @@ import {
   shotIngredients,
   type StoryboardDoc,
   type StoryboardEffectId,
+  type StoryboardEffectStep,
   type StoryboardShot,
   type StoryboardShotDuration,
   type StoryboardShotPatch,
@@ -64,6 +65,7 @@ export function ShotCard({
   onToggleApproved,
   onGenerateVideo,
   onSetEffects,
+  onEditEffect,
   onRetryEffectsFrom,
   onToggleIngredient,
   hdrRunning,
@@ -87,6 +89,7 @@ export function ShotCard({
   onToggleApproved: () => void;
   onGenerateVideo: () => void;
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
+  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
   onRetryEffectsFrom: (index: number) => void;
   onToggleIngredient: (ingredientId: string) => void;
   hdrRunning: boolean;
@@ -263,6 +266,7 @@ export function ShotCard({
         onEdit={onEdit}
         onOwnStill={onOwnStill}
         onSetEffects={onSetEffects}
+        onEditEffect={onEditEffect}
         onRetryEffectsFrom={onRetryEffectsFrom}
       />
 

@@ -18,6 +18,7 @@ from api_types import (
     Asset,
     AssetListQuery,
     AssetListResponse,
+    ExtractFrameRequest,
     IngestAssetRequest,
     MediaKind,
     StatusResponse,
@@ -243,6 +244,17 @@ def route_trim_video(
     handler: AppHandler = Depends(get_state_service),
 ) -> Asset:
     return handler.assets.trim_video(asset_id, req)
+
+
+@router.post(
+    "/assets/{asset_id}/extract-frame", response_model=Asset, tags=["assets"]
+)
+def route_extract_frame(
+    asset_id: str,
+    req: ExtractFrameRequest,
+    handler: AppHandler = Depends(get_state_service),
+) -> Asset:
+    return handler.assets.extract_frame(asset_id, req.atSec)
 
 
 @router.post(

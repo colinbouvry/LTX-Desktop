@@ -1,7 +1,7 @@
 import { Button } from "@ds/Button/Button";
 import { Text } from "@ds/Text/Text";
 import { ArrowDown, ArrowUp, RotateCcw, X } from "lucide-react";
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 
 import type { Generation } from "../../lib/resultsFeedModel";
 import { isInFlightGeneration } from "../../lib/resultsFeedModel";
@@ -18,6 +18,9 @@ import {
   STORYBOARD_MAX_IMAGE_LORAS,
   STORYBOARD_MAX_IMAGES,
   STORYBOARD_RESOLUTIONS,
+  EXTEND_SECONDS,
+  RETAKE_SECONDS,
+  isEditEffect,
   isEffectDone,
   isEffectStarted,
   shotIngredients,
@@ -25,6 +28,7 @@ import {
   type StoryboardClipModel,
   type StoryboardDoc,
   type StoryboardEffectId,
+  type StoryboardEffectStep,
   type StoryboardFps,
   type StoryboardResolution,
   type StoryboardShot,
@@ -269,12 +273,104 @@ function effectStatus(
   return { label: "Runs after the clip", failed: false };
 }
 
+/** What each effect's text box asks for; effects that need no words have none. */
+const EFFECT_TEXT_PLACEHOLDER: Partial<Record<StoryboardEffectId, string>> = {
+  "extend-end": "What happens next (empty: the shot's action goes on)",
+  "extend-start": "What happens before (empty: the shot's action)",
+  retake: "What happens instead in that part",
+  "water-simulation": "The water, e.g. heavy rain on the street, a river in the valley",
+  "clean-plate": "Extra words (optional)",
+  "day-to-night": "Extra words (optional), e.g. a full moon",
+  colorization: "The colors (optional), e.g. a red coat and a blue car",
+};
+
+/**
+ * The words and timing of one step. Words are saved when the box is left, so the step does not
+ * start again at every key.
+ */
+function EffectSettings({
+  step,
+  onEdit,
+}: {
+  step: StoryboardEffectStep;
+  onEdit: (patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
+}) {
+  const [text, setText] = useState(step.text);
+  const [start, setStart] = useState(String(step.start));
+  useEffect(() => setText(step.text), [step.text]);
+  useEffect(() => setStart(String(step.start)), [step.start]);
+  const placeholder = EFFECT_TEXT_PLACEHOLDER[step.effectId];
+  const range = step.effectId === "retake" ? RETAKE_SECONDS : EXTEND_SECONDS;
+  const secondOptions = Array.from({ length: range.max - range.min + 1 }, (_, index) => range.min + index);
+  if (placeholder == null && !isEditEffect(step.effectId)) return null;
+  return (
+    <div className={styles.loraControls}>
+      {placeholder != null ? (
+        <input
+          className={styles.nameInput}
+          value={text}
+          placeholder={placeholder}
+          aria-label="Effect text"
+          onChange={(event) => setText(event.target.value)}
+          onBlur={() => {
+            if (text !== step.text) onEdit({ text });
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "Enter") event.currentTarget.blur();
+          }}
+        />
+      ) : null}
+      {step.effectId === "retake" ? (
+        <label className={styles.inlineSetting}>
+          <Text as="span" variant="body" size="sm" className={styles.hint}>
+            From second
+          </Text>
+          <input
+            className={styles.numberInput}
+            type="number"
+            min={0}
+            step={0.5}
+            value={start}
+            aria-label="Retake start"
+            onChange={(event) => setStart(event.target.value)}
+            onBlur={() => {
+              const seconds = Number(start);
+              if (Number.isFinite(seconds) && seconds >= 0 && seconds !== step.start) onEdit({ start: seconds });
+              else setStart(String(step.start));
+            }}
+          />
+        </label>
+      ) : null}
+      {isEditEffect(step.effectId) ? (
+        <label className={styles.inlineSetting}>
+          <Text as="span" variant="body" size="sm" className={styles.hint}>
+            {step.effectId === "retake" ? "Length" : "Seconds added"}
+          </Text>
+          <select
+            className={styles.select}
+            value={Math.min(range.max, Math.max(range.min, Math.round(step.seconds)))}
+            aria-label={step.effectId === "retake" ? "Retake length" : "Seconds added"}
+            onChange={(event) => onEdit({ seconds: Number(event.target.value) })}
+          >
+            {secondOptions.map((seconds) => (
+              <option key={seconds} value={seconds}>
+                {seconds} s
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+    </div>
+  );
+}
+
 function EffectRows({
   doc,
   shot,
   catalogs,
   effectGenerations,
   onSetEffects,
+  onEditEffect,
   onRetryFrom,
 }: {
   doc: StoryboardDoc;
@@ -282,6 +378,7 @@ function EffectRows({
   catalogs: StoryboardCatalogs;
   effectGenerations: (Generation | undefined)[];
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
+  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
   onRetryFrom: (index: number) => void;
 }) {
   const ids = shot.effects.map((step) => step.effectId);
@@ -368,6 +465,7 @@ function EffectRows({
                 />
               ) : null}
             </div>
+            <EffectSettings step={step} onEdit={(patch) => onEditEffect(index, patch)} />
           </div>
         );
       })}
@@ -391,7 +489,8 @@ function EffectRows({
         ))}
       </select>
       <Text as="p" variant="body" size="sm" className={styles.hint}>
-        Effects run one after the other on the finished clip. The timeline gets the last one.
+        Effects run one after the other on the finished clip. The timeline gets the last one. Put
+        Extend and Retake before Upscale to 4K: they work up to 1080p.
       </Text>
     </>
   );
@@ -406,6 +505,7 @@ export function ShotOptions({
   onEdit,
   onOwnStill,
   onSetEffects,
+  onEditEffect,
   onRetryEffectsFrom,
 }: {
   doc: StoryboardDoc;
@@ -415,6 +515,7 @@ export function ShotOptions({
   onEdit: (patch: StoryboardShotPatch) => void;
   onOwnStill: (assetId: string) => void;
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
+  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
   onRetryEffectsFrom: (index: number) => void;
 }) {
   const commonCount = shotIngredients(doc, shot).reduce(
@@ -605,6 +706,7 @@ export function ShotOptions({
             catalogs={catalogs}
             effectGenerations={effectGenerations}
             onSetEffects={onSetEffects}
+            onEditEffect={onEditEffect}
             onRetryFrom={onRetryEffectsFrom}
           />
         </Group>

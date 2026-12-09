@@ -2000,6 +2000,7 @@ def test_phone_asset_routes_stay_off_desktop(client, test_state, tmp_path: Path)
         "/api/assets/{asset_id}": ["delete", "get"],
         "/api/assets/{asset_id}/bytes": ["get", "head"],
         "/api/assets/{asset_id}/extract-audio": ["post"],
+        "/api/assets/{asset_id}/extract-frame": ["post"],
         "/api/assets/{asset_id}/thumbnail/bytes": ["get", "head"],
         "/api/assets/{asset_id}/trim-audio": ["post"],
         "/api/assets/{asset_id}/trim-video": ["post"],

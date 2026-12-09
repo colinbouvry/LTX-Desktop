@@ -2410,6 +2410,13 @@ class TrimMediaRequest(BaseModel):
     endSec: float = Field(gt=0, allow_inf_nan=False)
 
 
+class ExtractFrameRequest(BaseModel):
+    """One frame of a video as a new image asset. ``atSec`` None takes the last frame."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    atSec: float | None = Field(default=None, ge=0, allow_inf_nan=False)
+
+
 class _QueuedVideoParams(NagParams):
     model_config = ConfigDict(strict=True, extra="forbid")
 

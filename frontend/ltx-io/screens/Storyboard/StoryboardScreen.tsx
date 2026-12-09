@@ -12,7 +12,7 @@ import { useCreateIcLoraRecipe } from "../../hooks/useCreateIcLoraRecipe";
 import { useCreateImageToVideo } from "../../hooks/useCreateImageToVideo";
 import { useGenerationDetails } from "../../hooks/useGenerationDetail";
 import { useVideoGenerationModelSpecs } from "../../hooks/useVideoGenerationModelSpecs";
-import type { Generation } from "../../lib/resultsFeedModel";
+import { isInFlightGeneration, type Generation } from "../../lib/resultsFeedModel";
 import { useExploreRuntime } from "../../runtime/ExploreRuntime";
 import { useStoryboardStore } from "../../stores/storyboardStore";
 import { CatalogInstallPreflight, type CatalogGenerateControls } from "../Feature/CatalogInstallPreflight";
@@ -34,6 +34,8 @@ import {
   shotsReadyForVideo,
   timelineClips,
   trackedGenerationIds,
+  turnaroundTimes,
+  turnaroundsToExtract,
   type StoryboardAspectRatio,
   type StoryboardResolution,
   type StoryboardShot,
@@ -41,23 +43,27 @@ import {
 import {
   STORYBOARD_MODEL,
   toClipRequest,
-  toEffectCreateBody,
+  toEffectRequest,
   toStillCreateBody,
+  type EffectRequest,
+  toTurnaroundCreateBody,
 } from "./storyboardRequests";
 import styles from "./Storyboard.module.scss";
 
 type CreateMultiLoraRequest = components["schemas"]["CreateMultiLoraRequest"];
-type CreateIcLoraRecipeRequest = components["schemas"]["CreateIcLoraRecipeRequest"];
 
 function useCreateMultiLora() {
   return useCreateFeatureGeneration((api, body: CreateMultiLoraRequest) => api.createMultiLora(body));
 }
 
-/** An IC-LoRA video effect, by recipe id. */
+/** One step of a shot's effect chain, on the route it needs. */
 function useCreateEffect() {
-  return useCreateFeatureGeneration(
-    (api, { recipeId, body }: { recipeId: string; body: CreateIcLoraRecipeRequest }) =>
-      api.createIcLoraRecipe(recipeId, body),
+  return useCreateFeatureGeneration((api, request: EffectRequest) =>
+    request.kind === "extend"
+      ? api.createExtend(request.body)
+      : request.kind === "retake"
+        ? api.createRetake(request.body)
+        : api.createIcLoraRecipe(request.recipeId, request.body),
   );
 }
 
@@ -177,11 +183,12 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     const key = `${next.shotId}:${next.index}:${next.inputAssetId}`;
     const option = catalogs.effects.find((candidate) => candidate.id === next.effectId);
     const shot = store().doc.shots.find((candidate) => candidate.id === next.shotId);
-    if (!shot || !option) return;
+    const step = shot?.effects[next.index];
+    if (!shot || !option || !step) return;
     startedEffects.current.add(key);
     effectRunning.current = true;
     void createEffect
-      .mutateAsync(toEffectCreateBody(store().doc, shot, next.effectId, next.inputAssetId, option.variantId))
+      .mutateAsync(toEffectRequest(store().doc, shot, step, next.inputAssetId, option.variantId))
       .then((generation) => {
         store().startEffect(next.shotId, next.index, generation.id, next.inputAssetId);
       })
@@ -203,6 +210,52 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     }
     store().clearEffectsFrom(shotId, index);
   }
+
+  function makeViews(ingredientId: string, sourceAssetId: string, views: number) {
+    const ingredient = store().doc.ingredients.find((candidate) => candidate.id === ingredientId);
+    if (!ingredient || views < 1) return;
+    void runBatch(async () => {
+      const generation = await createVideo.mutateAsync(
+        toTurnaroundCreateBody(store().doc, ingredient, sourceAssetId),
+      );
+      store().startTurnaround(ingredientId, generation.id, sourceAssetId, views);
+    });
+  }
+
+  // A turnaround clip that failed or was cancelled ends its "Making views…" state.
+  useEffect(() => {
+    for (const ingredient of doc.ingredients) {
+      const turnaround = ingredient.turnaround;
+      if (!turnaround || turnaround.done) continue;
+      const generation = generationById.get(turnaround.generationId);
+      if (!generation || isInFlightGeneration(generation) || generation.status === "succeeded") continue;
+      store().closeTurnaround(ingredient.id, turnaround.generationId);
+      if (generation.status === "failed") setError("Making the views failed. Try again, or try another photo.");
+    }
+  }, [doc.ingredients, generationById, store]);
+
+  // Once a turnaround clip is done, its views are taken along it and join the photos.
+  const extracting = useRef(new Set<string>());
+  const pendingViews = useMemo(() => turnaroundsToExtract(doc), [doc]);
+  useEffect(() => {
+    for (const job of pendingViews) {
+      if (extracting.current.has(job.generationId)) continue;
+      extracting.current.add(job.generationId);
+      void (async () => {
+        try {
+          const assetIds: string[] = [];
+          for (const atSec of turnaroundTimes(job.views)) {
+            const frame = unwrapApiResult(await runtime.api.extractFrame(job.assetId, { atSec }));
+            assetIds.push(frame.id);
+          }
+          store().addTurnaroundViews(job.ingredientId, job.generationId, assetIds);
+        } catch (caught) {
+          store().closeTurnaround(job.ingredientId, job.generationId);
+          setError(errorText(caught));
+        }
+      })();
+    }
+  }, [pendingViews, runtime.api, store]);
 
   function sendToTimeline() {
     const send = runtime.sendClipsToTimeline;
@@ -304,6 +357,8 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
               onAdd={() => store().addIngredient()}
               onEdit={(ingredientId, patch) => store().editIngredient(ingredientId, patch)}
               onRemove={(ingredientId) => store().removeIngredient(ingredientId)}
+              canMakeViews={!busy}
+              onMakeViews={makeViews}
             />
             <label className={formStyles.field}>
               <Text as="span" variant="body" size="md" className={formStyles.fieldLabel}>
@@ -460,6 +515,10 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
                   onToggleApproved={() => store().toggleApproved(shot.id)}
                   onGenerateVideo={() => generateVideos([shot])}
                   onSetEffects={(effectIds) => store().setEffects(shot.id, effectIds)}
+                  onEditEffect={(effectIndex, patch) => {
+                    retryEffectsFrom(shot.id, effectIndex);
+                    store().editEffectStep(shot.id, effectIndex, patch);
+                  }}
                   onRetryEffectsFrom={(effectIndex) => retryEffectsFrom(shot.id, effectIndex)}
                   onToggleIngredient={(ingredientId) => store().toggleShotIngredient(shot.id, ingredientId)}
                   hdrRunning={hdrShotId === shot.id}

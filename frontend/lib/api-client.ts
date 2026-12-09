@@ -665,6 +665,23 @@ export function createApiClient(fetchImpl: BackendFetch) {
       )
     },
 
+    /** One frame of a video as a new image asset; no time takes the last frame. */
+    extractFrame(
+      assetId: string,
+      body: JsonBodyFor<'/api/assets/{asset_id}/extract-frame', 'post'>,
+    ): Promise<
+      EndpointResult<'/api/assets/{asset_id}/extract-frame', 'post', [404, 422]>
+    > {
+      return requestEndpointResult(
+        fetchImpl,
+        '/api/assets/{asset_id}/extract-frame',
+        'post',
+        [404, 422] as const,
+        buildJsonRequestInit(body),
+        `/api/assets/${assetId}/extract-frame`,
+      )
+    },
+
     getGenerationQueue: makeEndpointClient(fetchImpl, '/api/generation-queue', 'get'),
 
     reorderGenerationQueue: makeEndpointClient(fetchImpl, '/api/generation-queue/reorder', 'post'),

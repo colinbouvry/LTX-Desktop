@@ -4710,6 +4710,26 @@
         "title": "ExtendRequest",
         "type": "object"
       },
+      "ExtractFrameRequest": {
+        "additionalProperties": false,
+        "description": "One frame of a video as a new image asset. ``atSec`` None takes the last frame.",
+        "properties": {
+          "atSec": {
+            "anyOf": [
+              {
+                "minimum": 0.0,
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Atsec"
+          }
+        },
+        "title": "ExtractFrameRequest",
+        "type": "object"
+      },
       "FailureRow": {
         "properties": {
           "count": {
@@ -15091,6 +15111,68 @@
           }
         },
         "summary": "Route Extract Audio",
+        "tags": [
+          "assets"
+        ]
+      }
+    },
+    "/api/assets/{asset_id}/extract-frame": {
+      "post": {
+        "operationId": "route_extract_frame_api_assets__asset_id__extract_frame_post",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "asset_id",
+            "required": true,
+            "schema": {
+              "title": "Asset Id",
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExtractFrameRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Asset"
+                }
+              }
+            },
+            "description": "Successful Response"
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Client Error"
+          },
+          "5XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPErrorResponse"
+                }
+              }
+            },
+            "description": "Server Error"
+          }
+        },
+        "summary": "Route Extract Frame",
         "tags": [
           "assets"
         ]

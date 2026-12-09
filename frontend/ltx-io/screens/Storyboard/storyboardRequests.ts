@@ -5,10 +5,17 @@ import {
   imageLoras,
   shotImages,
   stillPrompt,
+  turnaroundPrompt,
   videoPrompt,
+  TURNAROUND_SECONDS,
+  EXTEND_SECONDS,
+  RETAKE_SECONDS,
+  type StoryboardEditEffectId,
   STORYBOARD_MAX_CLIP_LORAS,
   type StoryboardDoc,
   type StoryboardEffectId,
+  type StoryboardEffectStep,
+  type StoryboardIngredient,
   type StoryboardShot,
   type StoryboardShotLora,
 } from "./storyboardModel.ts";
@@ -18,6 +25,8 @@ type CreateIcLoraRecipeRequest = components["schemas"]["CreateIcLoraRecipeReques
 type CreateImageToVideoRequest = components["schemas"]["CreateImageToVideoRequest"];
 type CreateMultiLoraRequest = components["schemas"]["CreateMultiLoraRequest"];
 type CreateAudioToVideoRequest = components["schemas"]["CreateAudioToVideoRequest"];
+type CreateExtendRequest = components["schemas"]["CreateExtendRequest"];
+type CreateRetakeRequest = components["schemas"]["CreateRetakeRequest"];
 type LoraChoice = components["schemas"]["LoraChoice"];
 
 /** The only model with the Ingredients IC-LoRA. */
@@ -133,8 +142,8 @@ export function toClipRequest(doc: StoryboardDoc, shot: StoryboardShot): ClipReq
   };
 }
 
-/** What each effect is told on top of the shot's scene. */
-const EFFECT_PROMPT_SUFFIX: Record<StoryboardEffectId, string> = {
+/** What each IC-LoRA effect is told on top of the shot's scene. */
+const EFFECT_PROMPT_SUFFIX: Record<Exclude<StoryboardEffectId, StoryboardEditEffectId>, string> = {
   "upscale-4k": "Sharp photographic detail, crisp faces and clothing texture, natural grain, 4K.",
   "refine-details": "Sharp photographic detail, crisp faces and clothing texture, natural grain.",
   restore: "Clean, restored footage with natural color and detail.",
@@ -143,10 +152,20 @@ const EFFECT_PROMPT_SUFFIX: Record<StoryboardEffectId, string> = {
   colorization: "Natural, realistic color.",
   "day-to-night":
     "At night, cool moonlight and warm practical lights. Only the lighting changes from day to night; identical composition, framing, camera movement and motion.",
+  "clean-plate": "The same scene with no people and no vehicles anywhere in the frame.",
+  "water-simulation": "",
 };
 
-/** The IC-LoRA recipe of each effect. 4K is Refine Details asked for 2160p. */
-export const EFFECT_RECIPE_ID: Record<StoryboardEffectId, string> = {
+/** What an effect shows when the user wrote nothing for it. */
+const EFFECT_DEFAULT_TEXT: Partial<Record<StoryboardEffectId, string>> = {
+  "water-simulation": "Light rain falls, with puddles forming and small splashes on the ground.",
+};
+
+/** The IC-LoRA recipe of each effect (none for the edits). 4K is Refine Details asked for 2160p. */
+export const EFFECT_RECIPE_ID: Record<StoryboardEffectId, string | null> = {
+  "extend-end": null,
+  "extend-start": null,
+  retake: null,
   "upscale-4k": "refine-details",
   "refine-details": "refine-details",
   restore: "restore",
@@ -154,30 +173,116 @@ export const EFFECT_RECIPE_ID: Record<StoryboardEffectId, string> = {
   decompression: "decompression",
   colorization: "colorization",
   "day-to-night": "day-to-night",
+  "clean-plate": "clean-plate",
+  "water-simulation": "water-simulation",
 };
 
+/** One effect of a shot's chain, by the route it runs on. */
+export type EffectRequest =
+  | { kind: "ic-lora"; recipeId: string; body: CreateIcLoraRecipeRequest }
+  | { kind: "extend"; body: CreateExtendRequest }
+  | { kind: "retake"; body: CreateRetakeRequest };
+
+function clamp(value: number, min: number, max: number): number {
+  return Math.min(max, Math.max(min, value));
+}
+
 /** One effect of a shot's chain, run on ``inputAssetId`` (the clip, or the effect before). */
-export function toEffectCreateBody(
+export function toEffectRequest(
   doc: StoryboardDoc,
   shot: StoryboardShot,
-  effectId: StoryboardEffectId,
+  step: StoryboardEffectStep,
   inputAssetId: string,
   variantId: string | null,
-): { recipeId: string; body: CreateIcLoraRecipeRequest } {
+): EffectRequest {
   const scene = shot.motion.trim() || shot.description.trim();
+  const text = step.text.trim() || EFFECT_DEFAULT_TEXT[step.effectId] || "";
+  const effectId = step.effectId;
+  if (effectId === "extend-end" || effectId === "extend-start") {
+    return {
+      kind: "extend",
+      body: {
+        contract_version: 1,
+        inputs: { video: { assetId: inputAssetId } },
+        params: {
+          prompt: [text || scene, doc.style.trim()].filter(Boolean).join(" "),
+          negativePrompt: shot.negativePrompt.trim(),
+          model: STORYBOARD_MODEL,
+          duration: clamp(step.seconds, EXTEND_SECONDS.min, EXTEND_SECONDS.max),
+          mode: effectId === "extend-end" ? "end" : "start",
+          contextMode: "long",
+          promptProvenance: "typed",
+        },
+      },
+    };
+  }
+  if (effectId === "retake") {
+    return {
+      kind: "retake",
+      body: {
+        contract_version: 1,
+        inputs: { video: { assetId: inputAssetId } },
+        params: {
+          prompt: [text || scene, doc.style.trim()].filter(Boolean).join(" "),
+          negativePrompt: shot.negativePrompt.trim(),
+          model: STORYBOARD_MODEL,
+          startTime: Math.max(0, step.start),
+          duration: clamp(step.seconds, RETAKE_SECONDS.min, RETAKE_SECONDS.max),
+          mode: "replace_audio_and_video",
+          contextMode: "long",
+          promptProvenance: "typed",
+        },
+      },
+    };
+  }
+  const recipeId = EFFECT_RECIPE_ID[effectId];
+  if (recipeId == null) throw new Error(`No recipe for ${effectId}.`);
+  // Water is told what water to add; the other effects keep the scene and add their own words.
+  const prompt =
+    effectId === "water-simulation"
+      ? [text, doc.style.trim()]
+      : [scene, doc.style.trim(), EFFECT_PROMPT_SUFFIX[effectId], text];
   return {
-    recipeId: EFFECT_RECIPE_ID[effectId],
+    kind: "ic-lora",
+    recipeId,
     body: {
       contract_version: 1,
       inputs: { video: { assetId: inputAssetId } },
       params: {
-        prompt: [scene, doc.style.trim(), EFFECT_PROMPT_SUFFIX[effectId]].filter(Boolean).join(" "),
+        prompt: prompt.filter(Boolean).join(" "),
         negativePrompt: shot.negativePrompt.trim(),
         model: STORYBOARD_MODEL,
         resolution: effectId === "upscale-4k" ? "2160p" : (shot.resolution ?? doc.resolution),
         ...(variantId ? { variantId } : {}),
         promptProvenance: "typed",
       },
+    },
+  };
+}
+
+/**
+ * The turnaround clip of an ingredient: its photo turns from the front to the profile. It keeps
+ * the photo's shape, so the views look like the photo.
+ */
+export function toTurnaroundCreateBody(
+  doc: StoryboardDoc,
+  ingredient: StoryboardIngredient,
+  sourceAssetId: string,
+): CreateImageToVideoRequest {
+  return {
+    contract_version: 1,
+    inputs: { startFrame: { assetId: sourceAssetId }, endFrame: null },
+    params: {
+      prompt: turnaroundPrompt(ingredient),
+      negativePrompt: "camera movement, zoom, cut, extra people, distorted face, morphing, blurry",
+      model: STORYBOARD_MODEL,
+      aspectRatio: "auto",
+      resolution: doc.resolution,
+      duration: TURNAROUND_SECONDS,
+      fps: 24,
+      cameraMotion: "static",
+      promptProvenance: "typed",
+      passShape: "auto",
     },
   };
 }
