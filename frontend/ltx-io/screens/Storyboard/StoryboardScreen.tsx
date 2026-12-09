@@ -268,6 +268,10 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
           if (!result.ok && /already in progress/i.test(result.error.message)) {
             throw new Error("The GPU is busy. Wait for the running generations to finish, then try again.");
           }
+          if (!result.ok && /NO_IC_LORA_CAPABLE_LTX_MODEL/.test(`${result.error.code ?? ""} ${result.error.message}`)) {
+            // The HDR adapter was trained on LTX 2.3: on 2.5 it renders a black clip.
+            throw new Error("HDR needs the LTX 2.3 model. Download it in Settings, then try again.");
+          }
           const converted = unwrapApiResult(result);
           if (converted.status !== "complete") return;
           const hdrAsset = unwrapApiResult(await runtime.api.ingestAsset({ path: converted.video_path }));
