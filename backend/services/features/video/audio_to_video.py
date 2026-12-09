@@ -28,6 +28,8 @@ from services.features.video.text_to_video import (
     require_video_output,
 )
 from runtime_config.model_download_specs import local_aspect_ratios
+from runtime_config.budget_admission import RiskAllowance
+from runtime_config.reject_reasons import PassShape
 from inference.interrupt import GenerationCancelledError, is_cancel_exception
 from services.generation_queue.sessions import JobSession
 from services.generation_queue.types import ExecutionOutcome, OutputAllocation, OutputPlan
@@ -77,45 +79,21 @@ class AudioToVideoExecutor:
             if inputs.startFrame is None
             else self._resolve_image(inputs.startFrame.assetId, slot="startFrame")
         )
-        payload, offering = offering_payload_from_params(params)
-        payload.pop("numFrames", None)
-        payload["audioPath"] = audio.path
-        payload["audio"] = True
         if start is not None:
-            payload["imagePath"] = start.path
-            payload["aspectRatio"] = _resolve_aspect_ratio(params, start)
-        elif params.aspectRatio == "auto":
-            payload["aspectRatio"] = "16:9"
-        req = GenerateVideoRequest.model_validate(payload)
-        output = require_video_output(outputs)
-        pass_shape = spec_pass_shape(generation.spec)
-        try:
-            self._video_generation.validate_local_a2v_request(
-                params, audio_duration_ms=_audio_duration_ms(audio), pass_shape=pass_shape
-            )
-            result = self._video_generation.generate_local_reserved(
-                req,
-                generation_id=generation.id,
-                output_path=Path(output.dest_path),
-                a2v_num_frames=params.numFrames,
-                a2v_audio_duration_seconds=_audio_duration_ms(audio) / 1000,
-                local_model_id=resolve_job_local_model_id(
-                    self._video_generation.models_dir, offering
-                ),
-                allowance=spec_risk_allowance(generation.spec),
-                pass_shape=pass_shape,
-            )
-        except Exception as exc:
-            if is_cancel_exception(exc):
-                raise GenerationCancelledError() from exc
-            if isinstance(exc, HTTPError):
-                raise capability_failed_from_http(
-                    exc, unavailable=_INPUT_ASSET_UNAVAILABLE
-                ) from exc
-            raise
-        if isinstance(result, GenerateVideoCancelledResponse):
-            raise GenerationCancelledError()
-        return ExecutionOutcome(load_mode=result.load_mode, offload_mode=result.offload_mode)
+            aspect_ratio = _resolve_aspect_ratio(params, start)
+        else:
+            aspect_ratio = "16:9" if params.aspectRatio == "auto" else params.aspectRatio
+        return run_local_a2v(
+            self._video_generation,
+            params,
+            audio=audio,
+            start_image_path=None if start is None else start.path,
+            aspect_ratio=aspect_ratio,
+            generation_id=generation.id,
+            output_path=Path(require_video_output(outputs).dest_path),
+            allowance=spec_risk_allowance(generation.spec),
+            pass_shape=spec_pass_shape(generation.spec),
+        )
 
     def _resolve_audio(self, asset_id: str) -> AssetRecord:
         return require_existing_asset(
@@ -134,7 +112,56 @@ class AudioToVideoExecutor:
         )
 
 
-def _audio_duration_ms(asset: AssetRecord) -> int:
+def run_local_a2v(
+    video_generation: ReservedVideoGenerator,
+    params: AudioToVideoParams,
+    *,
+    audio: AssetRecord,
+    start_image_path: str | None,
+    aspect_ratio: str,
+    generation_id: str,
+    output_path: Path,
+    allowance: RiskAllowance | None,
+    pass_shape: PassShape,
+) -> ExecutionOutcome:
+    """One local audio-to-video run into ``output_path``. Raises ``GenerationCancelledError`` on a stop.
+
+    The Ingredients voice step runs it too, on a still from its own first clip.
+    """
+    payload, offering = offering_payload_from_params(params)
+    payload.pop("numFrames", None)
+    payload["audioPath"] = audio.path
+    payload["audio"] = True
+    payload["aspectRatio"] = aspect_ratio
+    if start_image_path is not None:
+        payload["imagePath"] = start_image_path
+    req = GenerateVideoRequest.model_validate(payload)
+    try:
+        video_generation.validate_local_a2v_request(
+            params, audio_duration_ms=audio_duration_ms(audio), pass_shape=pass_shape
+        )
+        result = video_generation.generate_local_reserved(
+            req,
+            generation_id=generation_id,
+            output_path=output_path,
+            a2v_num_frames=params.numFrames,
+            a2v_audio_duration_seconds=audio_duration_ms(audio) / 1000,
+            local_model_id=resolve_job_local_model_id(video_generation.models_dir, offering),
+            allowance=allowance,
+            pass_shape=pass_shape,
+        )
+    except Exception as exc:
+        if is_cancel_exception(exc):
+            raise GenerationCancelledError() from exc
+        if isinstance(exc, HTTPError):
+            raise capability_failed_from_http(exc, unavailable=_INPUT_ASSET_UNAVAILABLE) from exc
+        raise
+    if isinstance(result, GenerateVideoCancelledResponse):
+        raise GenerationCancelledError()
+    return ExecutionOutcome(load_mode=result.load_mode, offload_mode=result.offload_mode)
+
+
+def audio_duration_ms(asset: AssetRecord) -> int:
     metadata = asset.metadata
     if metadata.mediaType != "audio":
         raise ValueError("audio asset has non-audio metadata")

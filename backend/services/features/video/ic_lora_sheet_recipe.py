@@ -2,26 +2,110 @@
 
 Stitches the panels into one reference sheet at the denoise size, then runs the
 catalog IC-LoRA path on it. The catalog path loops the sheet for ``duration`` seconds.
+
+With a voice the job runs in two steps. A short silent Ingredients clip gives the face,
+and a still from it starts an audio-to-video run on the voice, which moves the lips.
+Speech frozen inside the IC-LoRA run itself loses both the identity and the prompt.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 
-from api_types import IcLoraSheetInputs, IcLoraSynthesizedStoredParams
-from services.features.video.job_common import require_existing_asset
+from _routes._errors import HTTPError
+from api_types import (
+    CreateAudioToVideoParams,
+    IcLoraSheetInputs,
+    IcLoraSynthesizedStoredParams,
+    LTXVideoGenDuration,
+    LTXVideoGenFps,
+)
+from runtime_config.reject_reasons import PassShape
+from services.features.ic_lora_recipes import IcLoraRecipe
+from services.features.video.audio_to_video import audio_duration_ms, run_local_a2v
+from services.features.video.ic_lora_recipe import ReservedIcLoraGenerator
+from services.features.video.job_common import (
+    AssetLookup,
+    capability_failed_from_http,
+    model_from_spec,
+    require_existing_asset,
+    spec_pass_shape,
+    spec_risk_allowance,
+)
 from services.features.video.reference_sheet import ensure_reference_sheet
 from services.features.video.synthesized_ic_lora import (
     SynthesizedIcLoraExecutor,
     SynthesizedJob,
 )
+from services.features.video.text_to_video import ReservedVideoGenerator, require_video_output
+from services.generation_queue.sessions import JobSession
+from services.generation_queue.types import ExecutionOutcome, OutputAllocation
+from services.records import GenerationRecord
+from services.video_frame import extract_frame_file
 from inference.errors import CapabilityFailedError
+
+# The face step only has to yield one good still, so it runs short and silent.
+LIP_SYNC_FACE_SECONDS: LTXVideoGenDuration = 3
+# Where the still is taken: past the first frames, which can still be settling.
+LIP_SYNC_STILL_AT_SECONDS = 1.5
+_A2V_FPS: tuple[LTXVideoGenFps, ...] = (24, 25, 48, 50)
+_GENERATED_VIDEO_LABEL = "generated video:"
+
+FrameExtractor = Callable[[Path, Path, float], None]
+
+
+def lip_sync_prompt(prompt: str) -> str:
+    """The scene half of a "Reference sheet: … Generated video: …" prompt.
+
+    The audio-to-video step sees a still, not the sheet, so the sheet half would only
+    describe panels it never gets.
+    """
+    index = prompt.lower().find(_GENERATED_VIDEO_LABEL)
+    scene = prompt[index + len(_GENERATED_VIDEO_LABEL) :].strip() if index >= 0 else ""
+    return scene or prompt.strip()
+
+
+def lip_sync_a2v_params(params: IcLoraSynthesizedStoredParams) -> CreateAudioToVideoParams:
+    """The audio-to-video step of a voiced Ingredients run, from the run's own settings."""
+    fps = round(params.fps)
+    return CreateAudioToVideoParams(
+        prompt=lip_sync_prompt(params.prompt),
+        negativePrompt=params.negativePrompt,
+        nagScale=params.nagScale,
+        nagAlpha=params.nagAlpha,
+        nagTau=params.nagTau,
+        aspectRatio=params.aspectRatio,
+        resolution=params.resolution,
+        model=params.model,
+        fps=fps if fps in _A2V_FPS else 24,
+        seed=params.seed,
+        promptProvenance=params.promptProvenance,
+    )
+
+
+def _extract_still(video: Path, still: Path, at_seconds: float) -> None:
+    extract_frame_file(video, still, at_seconds)
 
 
 class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
     inputs_model = IcLoraSheetInputs
     control_suffix = "sheet.png"
     loops_control_file = True
+
+    def __init__(
+        self,
+        ic_lora: ReservedIcLoraGenerator,
+        assets: AssetLookup,
+        models_dir: Callable[[], Path],
+        *,
+        recipe: IcLoraRecipe,
+        video_generation: ReservedVideoGenerator | None = None,
+        extract_still: FrameExtractor = _extract_still,
+    ) -> None:
+        super().__init__(ic_lora, assets, models_dir, recipe=recipe)
+        self._video_generation = video_generation
+        self._extract_still = extract_still
 
     def prepare(
         self,
@@ -50,25 +134,70 @@ class IcLoraSheetRecipeExecutor(SynthesizedIcLoraExecutor[IcLoraSheetInputs]):
             raise CapabilityFailedError(
                 "image is not readable", code="INVALID_GENERATION_SPEC"
             ) from exc
-        audio_path = (
-            None
-            if inputs.audio is None
-            else require_existing_asset(
-                self._assets,
-                inputs.audio.assetId,
-                media_kind="audio",
-                unavailable="audio is no longer available",
-            ).path
-        )
         return SynthesizedJob(
-            self.generate_request(
-                self._recipe,
-                params,
-                canvas,
-                input_path=str(sheet),
-                conditioning_audio_path=audio_path,
-            ),
+            self.generate_request(self._recipe, params, canvas, input_path=str(sheet)),
             panel_paths=image_paths,
             control_path=sheet,
         )
 
+    def execute(
+        self,
+        generation: GenerationRecord,
+        outputs: tuple[OutputAllocation, ...],
+        session: JobSession,
+    ) -> ExecutionOutcome:
+        self.validate_params(generation.spec, contract_version=generation.contract_version)
+        inputs = model_from_spec(generation.spec, "inputs", IcLoraSheetInputs)
+        if inputs.audio is None:
+            return super().execute(generation, outputs, session)
+        if self._video_generation is None:
+            raise CapabilityFailedError(
+                "Lip sync is not available here", code="INVALID_GENERATION_SPEC"
+            )
+        params = model_from_spec(generation.spec, "params", IcLoraSynthesizedStoredParams)
+        audio = require_existing_asset(
+            self._assets,
+            inputs.audio.assetId,
+            media_kind="audio",
+            unavailable="audio is no longer available",
+        )
+        dest = Path(require_video_output(outputs).dest_path)
+        face_clip = dest.with_name(f"{dest.stem}-face.mp4")
+        still = dest.with_name(f"{dest.stem}-face.png")
+        pass_shape: PassShape = spec_pass_shape(generation.spec)
+        try:
+            self.run_ic_lora(
+                generation,
+                params.model_copy(
+                    update={"duration": LIP_SYNC_FACE_SECONDS, "audioMode": "off"}
+                ),
+                inputs.model_copy(update={"audio": None}),
+                face_clip,
+            )
+            try:
+                self._extract_still(face_clip, still, LIP_SYNC_STILL_AT_SECONDS)
+            except Exception as exc:
+                raise CapabilityFailedError(
+                    "could not take a still from the face clip"
+                ) from exc
+            try:
+                a2v_params = self._video_generation.derive_local_a2v_params(
+                    lip_sync_a2v_params(params), audio_duration_ms(audio), pass_shape=pass_shape
+                )
+            except HTTPError as exc:
+                raise capability_failed_from_http(exc) from exc
+            return run_local_a2v(
+                self._video_generation,
+                a2v_params,
+                audio=audio,
+                start_image_path=str(still),
+                aspect_ratio=params.aspectRatio,
+                generation_id=generation.id,
+                output_path=dest,
+                allowance=spec_risk_allowance(generation.spec),
+                pass_shape=pass_shape,
+            )
+        finally:
+            # The IC-LoRA handler writes a provenance sidecar beside every clip it makes.
+            for leftover in (face_clip, Path(f"{face_clip}.gen.json"), still):
+                leftover.unlink(missing_ok=True)

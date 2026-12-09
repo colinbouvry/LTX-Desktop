@@ -4385,8 +4385,6 @@ export interface components {
              * @default 1
              */
             cfg_guidance_scale: number;
-            /** Conditioning Audio Path */
-            conditioning_audio_path?: string | null;
             /** Conditioning Strength */
             conditioning_strength?: number | null;
             /**

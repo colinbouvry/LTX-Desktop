@@ -84,6 +84,7 @@ from inference.fast_video_pipeline.nag_config import (
     decide_nag,
 )
 from services.media_probe import MAX_VIDEO_BYTES, video_fps
+from services.features.video.ic_lora_sheet_recipe import lip_sync_a2v_params
 from services.features.ic_lora_recipes import (
     IC_LORA_RECIPES,
     IcLoraRecipe,
@@ -857,8 +858,11 @@ class QueuedGenerationHandler:
     ) -> Generation:
         """Queue a run whose control clip the job makes. Its size and length come from the stored params."""
         self._require_local_generation_possible()
-        if isinstance(req, CreateIcLoraSheetRequest) and req.inputs.audio is not None:
+        voice = (
             self._require_audio_asset(req.inputs.audio.assetId, slot="audio")
+            if isinstance(req, CreateIcLoraSheetRequest) and req.inputs.audio is not None
+            else None
+        )
         try:
             recipe, item, stored = resolve_synthesized_ic_lora_create(
                 recipe_id,
@@ -876,6 +880,16 @@ class QueuedGenerationHandler:
             code="UNSUPPORTED_IC_LORA",
             message=f"{item.name} is not supported for the selected LTX model.",
         )
+        if voice is not None:
+            # The voice step is an audio-to-video run. Refuse a voice it cannot take now,
+            # not after the face clip. The job stores no pass shape, so it runs on auto.
+            if voice.metadata.mediaType != "audio":
+                raise HTTPError(422, "INVALID_AUDIO_ASSET", code="INVALID_GENERATION_SPEC")
+            self._derive_local_a2v(
+                lip_sync_a2v_params(stored),
+                voice.metadata.metadata.durationMs,
+                pass_shape="auto",
+            )
         return self._enqueue_ic_lora_recipe(
             recipe,
             stored,

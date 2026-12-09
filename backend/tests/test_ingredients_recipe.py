@@ -26,7 +26,12 @@ from remote.dto import project_remote_spec
 from runtime_config.ltx_capabilities import budget_pixels, local_caps
 from runtime_config.model_download_specs import resolve_ic_lora_path
 from services.features.ic_lora_recipes import IC_LORA_RECIPES
-from services.features.video.ic_lora_sheet_recipe import IcLoraSheetRecipeExecutor
+from services.features.video.ic_lora_sheet_recipe import (
+    LIP_SYNC_FACE_SECONDS,
+    LIP_SYNC_STILL_AT_SECONDS,
+    IcLoraSheetRecipeExecutor,
+    lip_sync_prompt,
+)
 from services.features.video.job_common import resolve_job_local_model_id
 from services.features.video.reference_sheet import build_reference_sheet, layout_panels
 from inference.interrupt import GenerationCancelledError
@@ -106,7 +111,7 @@ def _register_image(client, path: Path) -> str:
     return client.post("/api/assets", json={"path": str(path)}).json()["id"]
 
 
-def _wav(path: Path, seconds: float = 1.0, rate: int = 16000) -> Path:
+def _wav(path: Path, seconds: float = 4.0, rate: int = 16000) -> Path:
     with wave.open(str(path), "wb") as out:
         out.setnchannels(1)
         out.setsampwidth(2)
@@ -195,6 +200,17 @@ def test_create_rejects_an_image_as_the_lip_sync_audio(
     _install_ingredients(fake_services, test_state)
     image = _register_image(client, _png(tmp_path / "a.png"))
     response = _create(client, {"images": [{"assetId": image}], "audio": {"assetId": image}})
+    assert response.status_code == 422, response.text
+
+
+def test_create_refuses_a_voice_too_short_for_the_lip_sync_step(
+    client, test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    image = _register_image(client, _png(tmp_path / "a.png"))
+    speech = _register_image(client, _wav(tmp_path / "speech.wav", seconds=0.3))
+    response = _create(client, {"images": [{"assetId": image}], "audio": {"assetId": speech}})
     assert response.status_code == 422, response.text
 
 
@@ -306,7 +322,7 @@ def _audio_asset(path: Path, asset_id: str) -> AssetRecord:
         path=str(path),
         mime_type="audio/wav",
         name=path.name,
-        metadata=AudioAssetMetadata(mediaType="audio", metadata=AudioMeta(durationMs=1000)),
+        metadata=AudioAssetMetadata(mediaType="audio", metadata=AudioMeta(durationMs=4000)),
         created_at=0,
     )
 
@@ -405,19 +421,67 @@ def test_run_makes_the_chosen_duration_at_the_chosen_rate_not_the_catalog_defaul
     assert fake_services.ic_lora_pipeline.generate_calls[-1]["num_frames"] == compute_num_frames(12, 25)
 
 
-def test_run_hands_the_lip_sync_audio_to_the_pipeline_and_none_without_it(
+def test_a_voiced_run_makes_a_short_silent_face_clip_then_lip_syncs_a_still_of_it(
     test_state, fake_services, create_fake_model_files, tmp_path: Path
 ) -> None:
     create_fake_model_files()
     _install_ingredients(fake_services, test_state)
     speech = _wav(tmp_path / "speech.wav")
-    for audio, expected in ((speech, str(speech)), (None, None)):
-        generation, assets, outputs = _sheet_job(tmp_path, duration=6, fps=24, audio=audio)
-        executor = IcLoraSheetRecipeExecutor(
-            test_state.ic_lora, assets, lambda: test_state.config.default_models_dir, recipe=IC_LORA_RECIPES["ingredients"]
-        )
-        executor.execute(generation, outputs, FakeJobSession())
-        assert fake_services.ic_lora_pipeline.generate_calls[-1]["conditioning_audio_path"] == expected
+    generation, assets, outputs = _sheet_job(tmp_path, duration=8, fps=24, audio=speech)
+    stills: list[tuple[Path, Path, float]] = []
+
+    def extract_still(video: Path, still: Path, at_seconds: float) -> None:
+        assert video.exists()
+        stills.append((video, still, at_seconds))
+        _png(still)
+
+    executor = IcLoraSheetRecipeExecutor(
+        test_state.ic_lora,
+        assets,
+        lambda: test_state.config.default_models_dir,
+        recipe=IC_LORA_RECIPES["ingredients"],
+        video_generation=test_state.video_generation,
+        extract_still=extract_still,
+    )
+    executor.execute(generation, outputs, FakeJobSession())
+
+    face = fake_services.ic_lora_pipeline.generate_calls[-1]
+    assert face["num_frames"] == compute_num_frames(LIP_SYNC_FACE_SECONDS, 24)
+    assert face["mute_audio"] is True
+    assert "conditioning_audio_path" not in face
+    [(video, still, at_seconds)] = stills
+    assert at_seconds == LIP_SYNC_STILL_AT_SECONDS
+    lip_sync = fake_services.a2v_pipeline.generate_calls[-1]
+    assert lip_sync["audio_path"] == str(speech)
+    # The still is the start frame. The handler passes a resized copy of it.
+    assert [image.frame_idx for image in lip_sync["images"]] == [0]
+    assert lip_sync["prompt"].startswith("p")
+    # The intermediate clip and still are gone. The output is the lip-synced clip.
+    assert not video.exists() and not still.exists()
+    assert not Path(f"{video}.gen.json").exists()
+
+
+def test_a_run_without_a_voice_never_touches_audio_to_video(
+    test_state, fake_services, create_fake_model_files, tmp_path: Path
+) -> None:
+    create_fake_model_files()
+    _install_ingredients(fake_services, test_state)
+    generation, assets, outputs = _sheet_job(tmp_path, duration=6, fps=24)
+    executor = IcLoraSheetRecipeExecutor(
+        test_state.ic_lora,
+        assets,
+        lambda: test_state.config.default_models_dir,
+        recipe=IC_LORA_RECIPES["ingredients"],
+        video_generation=test_state.video_generation,
+    )
+    executor.execute(generation, outputs, FakeJobSession())
+    assert fake_services.ic_lora_pipeline.generate_calls[-1]["num_frames"] == compute_num_frames(6, 24)
+    assert fake_services.a2v_pipeline.generate_calls == []
+
+
+def test_the_voice_step_takes_the_scene_half_of_a_two_part_prompt() -> None:
+    assert lip_sync_prompt(_FILLED) == "the panda pours a cup."
+    assert lip_sync_prompt("  a woman talks  ") == "a woman talks"
 
 
 # --- Enhance -----------------------------------------------------------------------------

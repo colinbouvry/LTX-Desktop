@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from api_types import (
     AudioToVideoParams,
+    CreateAudioToVideoParams,
     OfferingId,
     GenerateVideoCancelledResponse,
     GenerateVideoRequest,
@@ -46,6 +47,14 @@ _SUPPORTED_CONTRACT_VERSION = 1
 class ReservedVideoGenerator(Protocol):
     @property
     def models_dir(self) -> Path: ...
+
+    def derive_local_a2v_params(
+        self,
+        params: CreateAudioToVideoParams,
+        audio_duration_ms: int,
+        *,
+        pass_shape: PassShape,
+    ) -> AudioToVideoParams: ...
 
     def validate_local_a2v_request(
         self,

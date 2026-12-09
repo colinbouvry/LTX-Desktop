@@ -7128,17 +7128,6 @@
             "title": "Cfg Guidance Scale",
             "type": "number"
           },
-          "conditioning_audio_path": {
-            "anyOf": [
-              {
-                "type": "string"
-              },
-              {
-                "type": "null"
-              }
-            ],
-            "title": "Conditioning Audio Path"
-          },
           "conditioning_strength": {
             "anyOf": [
               {

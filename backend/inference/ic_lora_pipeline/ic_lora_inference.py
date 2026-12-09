@@ -17,7 +17,7 @@ from inference.common import AudioOrNone, PipelineTilingType, TilingConfigType
 
 if TYPE_CHECKING:
     from ltx_pipelines.chunks import ChunkConfig
-    from ltx_pipelines.utils.media_io import AudioInput, PlaybackSegment
+    from ltx_pipelines.utils.media_io import PlaybackSegment
     from ltx_pipelines.utils.types import ImageConditioningInput as LtxImageInput
     from ltx_pipelines.utils.types import PipelineOutput
 
@@ -39,10 +39,6 @@ class PipelineKwargs(TypedDict):
     skip_stage_2: bool
     conditioning_attention_mask: torch.Tensor | None
     nag: NagConfig | None
-    # Frozen target audio for stage 1 (lip sync), or None to generate the audio.
-    audio: AudioInput | None
-    # False keeps the given audio frozen on every stage, so the output plays it unchanged.
-    refine_audio: bool
 
 
 @dataclass(frozen=True, slots=True)

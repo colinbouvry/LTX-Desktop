@@ -1035,7 +1035,6 @@ class IcLoraHandler(StateHandlerBase):
                     mute_audio=s.audio_mode == "off",
                     conditioning_mask_path=control.mask_path,
                     nag=nag,
-                    conditioning_audio_path=req.conditioning_audio_path,
                 )
             self._complete_or_drop_cancelled(
                 output_path, req, width=width, height=height, fps=fps, ran=admitted.envelope

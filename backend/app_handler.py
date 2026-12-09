@@ -97,6 +97,7 @@ from services.features.video import (
     AudioToVideoExecutor,
     CustomLoraExecutor,
     IcLoraRecipeExecutor,
+    IcLoraSheetRecipeExecutor,
     ExtendExecutor,
     ImageToVideoExecutor,
     KeyframesExecutor,
@@ -460,6 +461,16 @@ class AppHandler:
                 default_nag_scale=lambda: self.settings.get_settings_snapshot().nag_scale,
             )
             for recipe in queued_ic_lora_recipes():
+                if recipe.kind == "sheet":
+                    # A voiced sheet ends in an audio-to-video run on a still from its face clip.
+                    executors[recipe.recipe_id] = IcLoraSheetRecipeExecutor(
+                        self.ic_lora,
+                        self._queued_asset_resolver,
+                        lambda: self.video_generation.models_dir,
+                        recipe=recipe,
+                        video_generation=self.video_generation,
+                    )
+                    continue
                 if recipe.kind != "video":
                     executors[recipe.recipe_id] = SYNTHESIZED_IC_LORA_EXECUTORS[recipe.kind](
                         self.ic_lora,

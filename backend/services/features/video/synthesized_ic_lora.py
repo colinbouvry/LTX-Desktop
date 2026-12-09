@@ -92,7 +92,6 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
         *,
         input_path: str | None = None,
         images: list[IcLoraImageInput] | None = None,
-        conditioning_audio_path: str | None = None,
     ) -> IcLoraGenerateRequest:
         """The generate request of this recipe. Create-time preflight and the executor both build it."""
         return IcLoraGenerateRequest(
@@ -114,7 +113,6 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
             loop_fps=int(params.fps) if cls.loops_control_file else None,
             loop_seconds=params.duration if cls.loops_control_file else None,
             images=images or [],
-            conditioning_audio_path=conditioning_audio_path,
         )
 
     @abstractmethod
@@ -156,8 +154,23 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
         )
         params = model_from_spec(generation.spec, "params", IcLoraSynthesizedStoredParams)
         inputs = model_from_spec(generation.spec, "inputs", self.inputs_model)
+        self.run_ic_lora(
+            generation, params, inputs, Path(require_video_output(outputs).dest_path)
+        )
+        return ExecutionOutcome()
+
+    def run_ic_lora(
+        self,
+        generation: GenerationRecord,
+        params: IcLoraSynthesizedStoredParams,
+        inputs: TInputs,
+        dest: Path,
+    ) -> None:
+        """Make the control file, run the IC-LoRA into ``dest``, and remove the control file.
+
+        Raises ``GenerationCancelledError`` on a stop.
+        """
         local_model_id = resolve_job_local_model_id(self._models_dir(), params.model)
-        dest = Path(require_video_output(outputs).dest_path)
         control = dest.with_name(f"{dest.stem}-{self.control_suffix}")
         job: SynthesizedJob | None = None
         try:
@@ -189,4 +202,3 @@ class SynthesizedIcLoraExecutor(ABC, Generic[TInputs]):
                 job.control_path.unlink(missing_ok=True)
         if isinstance(result, IcLoraGenerateCancelledResponse):
             raise GenerationCancelledError()
-        return ExecutionOutcome()
