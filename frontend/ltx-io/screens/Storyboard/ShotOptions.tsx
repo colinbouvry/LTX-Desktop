@@ -20,6 +20,10 @@ import {
   STORYBOARD_RESOLUTIONS,
   EXTEND_SECONDS,
   RETAKE_SECONDS,
+  CAMERA_AZIMUTHS,
+  CAMERA_DISTANCES,
+  CAMERA_ELEVATIONS,
+  OUTPAINT_SHARES,
   isEditEffect,
   isEffectDone,
   isEffectStarted,
@@ -279,6 +283,7 @@ const EFFECT_TEXT_PLACEHOLDER: Partial<Record<StoryboardEffectId, string>> = {
   "extend-start": "What happens before (empty: the shot's action)",
   retake: "What happens instead in that part",
   "water-simulation": "The water, e.g. heavy rain on the street, a river in the valley",
+  outpaint: "What fills the new room (optional), e.g. more of the street",
   "clean-plate": "Extra words (optional)",
   "day-to-night": "Extra words (optional), e.g. a full moon",
   colorization: "The colors (optional), e.g. a red coat and a blue car",
@@ -293,7 +298,7 @@ function EffectSettings({
   onEdit,
 }: {
   step: StoryboardEffectStep;
-  onEdit: (patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
+  onEdit: (patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">>) => void;
 }) {
   const [text, setText] = useState(step.text);
   const [start, setStart] = useState(String(step.start));
@@ -302,6 +307,7 @@ function EffectSettings({
   const placeholder = EFFECT_TEXT_PLACEHOLDER[step.effectId];
   const range = step.effectId === "retake" ? RETAKE_SECONDS : EXTEND_SECONDS;
   const secondOptions = Array.from({ length: range.max - range.min + 1 }, (_, index) => range.min + index);
+  if (step.effectId === "camera-angle") return <CameraAngleSettings step={step} onEdit={onEdit} />;
   if (placeholder == null && !isEditEffect(step.effectId)) return null;
   return (
     <div className={styles.loraControls}>
@@ -320,6 +326,7 @@ function EffectSettings({
           }}
         />
       ) : null}
+      {step.effectId === "outpaint" ? <OutpaintRoom step={step} onEdit={onEdit} /> : null}
       {step.effectId === "retake" ? (
         <label className={styles.inlineSetting}>
           <Text as="span" variant="body" size="sm" className={styles.hint}>
@@ -364,6 +371,92 @@ function EffectSettings({
   );
 }
 
+type EffectStepPatch = Partial<
+  Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">
+>;
+
+const CAMERA_ANGLE_FIELDS = [
+  { key: "azimuth", label: "Side", options: CAMERA_AZIMUTHS },
+  { key: "elevation", label: "Height", options: CAMERA_ELEVATIONS },
+  { key: "distance", label: "Distance", options: CAMERA_DISTANCES },
+] as const;
+
+/** Where the second camera stands, in the words the adapter knows. Small moves work best. */
+function CameraAngleSettings({
+  step,
+  onEdit,
+}: {
+  step: StoryboardEffectStep;
+  onEdit: (patch: EffectStepPatch) => void;
+}) {
+  return (
+    <div className={styles.loraControls}>
+      {CAMERA_ANGLE_FIELDS.map(({ key, label, options }) => (
+        <label key={key} className={styles.inlineSetting}>
+          <Text as="span" variant="body" size="sm" className={styles.hint}>
+            {label}
+          </Text>
+          <select
+            className={styles.select}
+            value={step.angle[key]}
+            aria-label={`Camera ${label.toLowerCase()}`}
+            onChange={(event) => onEdit({ angle: { ...step.angle, [key]: event.target.value } })}
+          >
+            {options.map((option) => (
+              <option key={option} value={option}>
+                {option}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+      <Text as="span" variant="body" size="sm" className={styles.hint}>
+        Small moves work best. For a bigger one, add the effect twice.
+      </Text>
+    </div>
+  );
+}
+
+const ROOM_SIDES = [
+  { key: "left", label: "Left" },
+  { key: "right", label: "Right" },
+  { key: "top", label: "Top" },
+  { key: "bottom", label: "Bottom" },
+] as const;
+
+/** How much room each side of the frame gets, as a share of the frame. */
+function OutpaintRoom({
+  step,
+  onEdit,
+}: {
+  step: StoryboardEffectStep;
+  onEdit: (patch: EffectStepPatch) => void;
+}) {
+  return (
+    <>
+      {ROOM_SIDES.map(({ key, label }) => (
+        <label key={key} className={styles.inlineSetting}>
+          <Text as="span" variant="body" size="sm" className={styles.hint}>
+            {label}
+          </Text>
+          <select
+            className={styles.select}
+            value={step.room[key]}
+            aria-label={`Room on the ${label.toLowerCase()}`}
+            onChange={(event) => onEdit({ room: { ...step.room, [key]: Number(event.target.value) } })}
+          >
+            {OUTPAINT_SHARES.map((share) => (
+              <option key={share} value={share}>
+                {share === 0 ? "none" : `+${Math.round(share * 100)}%`}
+              </option>
+            ))}
+          </select>
+        </label>
+      ))}
+    </>
+  );
+}
+
 function EffectRows({
   doc,
   shot,
@@ -378,7 +471,7 @@ function EffectRows({
   catalogs: StoryboardCatalogs;
   effectGenerations: (Generation | undefined)[];
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
-  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
+  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">>) => void;
   onRetryFrom: (index: number) => void;
 }) {
   const ids = shot.effects.map((step) => step.effectId);
@@ -515,7 +608,7 @@ export function ShotOptions({
   onEdit: (patch: StoryboardShotPatch) => void;
   onOwnStill: (assetId: string) => void;
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
-  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
+  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">>) => void;
   onRetryEffectsFrom: (index: number) => void;
 }) {
   const commonCount = shotIngredients(doc, shot).reduce(

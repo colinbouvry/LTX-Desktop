@@ -33,6 +33,13 @@ _ERROR_HINTS: dict[str, str] = {
         "The backend is in API mode, which only accepts 16:9 and 9:16. Ratios such as "
         "21:9 or 32:9 are local-generation only."
     ),
+    "IC_LORA_NOT_DOWNLOADED": (
+        "This effect's IC-LoRA is not downloaded. Download it in LTX Desktop "
+        "(Settings > IC-LoRAs, or open the effect on Home), then queue it again."
+    ),
+    "IC_LORA_HF_AUTH_REQUIRED": (
+        "This IC-LoRA needs a Hugging Face sign-in. Sign in from LTX Desktop's Settings."
+    ),
     "GENERATION_ALREADY_RUNNING": (
         "The backend holds a single GPU slot. Wait for the current generation or call "
         "ltx_cancel_generation."

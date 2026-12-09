@@ -387,7 +387,7 @@ def _named_recipe(deps: AssistantDeps, *, video_only: bool) -> tuple[str, str] |
         candidates += [("run_ingredients", recipe.recipe_id, ic_names.get(recipe.catalog_id, "")) for recipe in queued_ic_lora_recipes() if recipe.kind == "sheet"]
     # A video recipe needs a source video, so a text or image request without one cannot run it.
     if video_only or _attaches_video(deps):
-        candidates += [("run_video_recipe", recipe.recipe_id, ic_names.get(recipe.catalog_id, "")) for recipe in queued_ic_lora_recipes() if recipe.kind == "video"]
+        candidates += [("run_video_recipe", recipe.recipe_id, ic_names.get(recipe.catalog_id, "")) for recipe in queued_ic_lora_recipes() if recipe.kind == "video" and recipe.listed]
     for tool, recipe_id, name in candidates:
         if recipe_id in _COMMON_WORD_RECIPES and not cued:
             continue
@@ -691,7 +691,7 @@ def list_video_recipes(ctx: RunContext[AssistantDeps]) -> list[AssistantVideoRec
         prompt_required=not item.ic_lora.allows_empty_prompt,
         reference_image="required" if item.ic_lora.reference_image_required else "optional" if item.ic_lora.allows_reference_image else "none",
         downloaded=item.downloaded, requires_hf_login=item.ic_lora.requires_hf_login,
-    ) for recipe in queued_ic_lora_recipes() if recipe.kind == "video" and (item := catalog.get(recipe.catalog_id)) is not None]
+    ) for recipe in queued_ic_lora_recipes() if recipe.kind == "video" and recipe.listed and (item := catalog.get(recipe.catalog_id)) is not None]
 
 
 @tools.tool

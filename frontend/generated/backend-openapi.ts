@@ -5061,6 +5061,7 @@ export interface components {
              * @default
              */
             negativePrompt: string;
+            outpaint?: components["schemas"]["OutpaintShare"] | null;
             /**
              * Prompt
              * @default
@@ -6090,6 +6091,32 @@ export interface components {
             /** Right */
             right: number;
             /** Top */
+            top: number;
+        };
+        /**
+         * OutpaintShare
+         * @description Room to add on each side of the clip, as a share of its width (left, right) or height.
+         */
+        OutpaintShare: {
+            /**
+             * Bottom
+             * @default 0
+             */
+            bottom: number;
+            /**
+             * Left
+             * @default 0
+             */
+            left: number;
+            /**
+             * Right
+             * @default 0
+             */
+            right: number;
+            /**
+             * Top
+             * @default 0
+             */
             top: number;
         };
         /**

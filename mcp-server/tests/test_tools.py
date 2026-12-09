@@ -166,3 +166,82 @@ async def test_token_mismatch_explains_the_electron_session_token(monkeypatch):
         monkeypatch.setenv("LTX_AUTH_TOKEN", "wrong")
         text = await _call("ltx_generation_progress")
         assert "401" in text or "LTX_AUTH_TOKEN" in text
+
+
+@pytest.mark.anyio
+async def test_storyboard_image_adds_the_photos_then_queues_one_ingredients_still(backend):
+    text = await _call(
+        "ltx_storyboard_image",
+        ingredient_image_paths=[r"C:\elise\face.png", r"C:\elise\profile.png"],
+        shot="She waves from the balcony",
+        ingredients_description="Elise: a woman with freckles.",
+        style="Warm evening light",
+    )
+    assert "gen-1" in text
+    assert backend.state.ingested == [r"C:\elise\face.png", r"C:\elise\profile.png"]
+    route, body = backend.state.queued[0]
+    assert route == "/api/generations/ic-lora-recipes/ingredients"
+    assert body["inputs"]["images"] == [{"assetId": "asset-1"}, {"assetId": "asset-2"}]
+    params = body["params"]
+    assert params["output"] == "still"
+    assert params["model"] == "ltx-2.5-fast"
+    assert params["prompt"] == (
+        "Reference sheet: Elise: a woman with freckles. Generated video: She waves from the "
+        "balcony Warm evening light The character's face is clearly visible."
+    )
+
+
+@pytest.mark.anyio
+async def test_storyboard_effect_sends_each_step_to_its_route(backend):
+    await _call("ltx_storyboard_effect", video_path="clip.mp4", effect="extend-start", seconds=6, text="She walks in.")
+    await _call("ltx_storyboard_effect", video_path="clip.mp4", effect="retake", seconds=3, start_seconds=1.5)
+    await _call("ltx_storyboard_effect", video_path="clip.mp4", effect="camera-angle", azimuth="to the left", distance="closer")
+    await _call("ltx_storyboard_effect", video_path="clip.mp4", effect="outpaint", room_left=0.25, room_right=0.0)
+    await _call("ltx_storyboard_effect", video_path="clip.mp4", effect="upscale-4k", scene="A street")
+
+    routes = [route for route, _ in backend.state.queued]
+    assert routes == [
+        "/api/generations/extend",
+        "/api/generations/retake",
+        "/api/generations/ic-lora-recipes/crossview-prompt",
+        "/api/generations/ic-lora-recipes/outpainting",
+        "/api/generations/ic-lora-recipes/refine-details",
+    ]
+    extend, retake, angle, widen, upscale = (body["params"] for _, body in backend.state.queued)
+    assert (extend["mode"], extend["duration"], extend["prompt"]) == ("start", 6, "She walks in.")
+    assert (retake["startTime"], retake["duration"]) == (1.5, 3)
+    assert angle["prompt"] == "crossview. new camera angle: to the left, same height, closer."
+    assert widen["outpaint"] == {"left": 0.25, "right": 0.0, "top": 0.0, "bottom": 0.0}
+    assert upscale["resolution"] == "2160p"
+
+
+@pytest.mark.anyio
+async def test_outpaint_without_room_is_refused_before_anything_is_queued(backend):
+    text = await _call(
+        "ltx_storyboard_effect", video_path="clip.mp4", effect="outpaint", room_left=0.0, room_right=0.0
+    )
+    assert "room" in text.lower()
+    assert backend.state.queued == [] and backend.state.ingested == []
+
+
+@pytest.mark.anyio
+async def test_take_views_takes_frames_along_the_turn_and_returns_their_paths(backend):
+    text = await _call("ltx_storyboard_take_views", video_path="turn.mp4", views=3)
+    assert backend.state.frames == [("asset-1", 1.67), ("asset-1", 3.33), ("asset-1", None)]
+    assert "1.png" in text and "3.png" in text
+
+
+@pytest.mark.anyio
+async def test_queue_status_reports_outputs_and_errors(backend):
+    backend.state.generations = {
+        "ok": {"id": "ok", "feature": "image-to-video", "status": "succeeded",
+               "outputs": [{"id": "a", "path": r"C:\out\clip.mp4"}]},
+        "bad": {"id": "bad", "feature": "outpainting", "status": "failed",
+                "error_code": "EXECUTOR_FAILED", "outputs": []},
+    }
+    text = await _call("ltx_queue_status", generation_ids=["ok", "bad"], response_format="json")
+    rows = {row["generation_id"]: row for row in json.loads(text)}
+    assert rows["ok"]["status"] == "succeeded"
+    assert rows["ok"]["outputs"] == [r"C:\out\clip.mp4"]
+    assert rows["bad"]["error"] == "EXECUTOR_FAILED"
+

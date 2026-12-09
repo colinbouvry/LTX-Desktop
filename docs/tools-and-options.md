@@ -9,6 +9,7 @@ Every tool in LTX Desktop, with the settings each one offers. For prompt rewriti
 | Workflows | Text to Video | Prompt | Generates a video with matching audio from a text prompt |
 | Workflows | Image to Video | Start frame, optional end frame | Animates a still image, or interpolates between two frames |
 | Workflows | Audio to Video | Audio (upload or microphone), optional start frame | Generates visuals synchronized to an audio track |
+| Workflows | Storyboard | Ingredient photos, one line per shot | Makes a film shot by shot with the same characters, then sends the clips to a timeline. See [Storyboard](storyboard.md) |
 | Post production | Retake | Video | Regenerates a selected part of a clip (2 to 10 seconds) |
 | Post production | Extend | Video | Adds 4 to 12 seconds before or after a clip |
 | Post production | Day to Night, Deblur, Colorization, Clean Plate, Decompression, Water Simulation | Video | IC-LoRA effects that keep the motion and framing of the source |

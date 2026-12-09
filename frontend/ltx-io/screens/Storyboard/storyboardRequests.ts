@@ -30,7 +30,7 @@ type CreateRetakeRequest = components["schemas"]["CreateRetakeRequest"];
 type LoraChoice = components["schemas"]["LoraChoice"];
 
 /** The only model with the Ingredients IC-LoRA. */
-export const STORYBOARD_MODEL = "ltx-2.5-fast";
+export const STORYBOARD_MODEL = "ltx-2.5-fast" as const;
 const STILL_FPS = 24;
 const STILL_NEGATIVE =
   "split screen grid, reference sheet panels visible, blurry, motion blur, distorted face";
@@ -154,6 +154,9 @@ const EFFECT_PROMPT_SUFFIX: Record<Exclude<StoryboardEffectId, StoryboardEditEff
     "At night, cool moonlight and warm practical lights. Only the lighting changes from day to night; identical composition, framing, camera movement and motion.",
   "clean-plate": "The same scene with no people and no vehicles anywhere in the frame.",
   "water-simulation": "",
+  // These two build their own prompt below.
+  "camera-angle": "",
+  outpaint: "",
 };
 
 /** What an effect shows when the user wrote nothing for it. */
@@ -175,6 +178,8 @@ export const EFFECT_RECIPE_ID: Record<StoryboardEffectId, string | null> = {
   "day-to-night": "day-to-night",
   "clean-plate": "clean-plate",
   "water-simulation": "water-simulation",
+  "camera-angle": "crossview-prompt",
+  outpaint: "outpainting",
 };
 
 /** One effect of a shot's chain, by the route it runs on. */
@@ -237,6 +242,46 @@ export function toEffectRequest(
   }
   const recipeId = EFFECT_RECIPE_ID[effectId];
   if (recipeId == null) throw new Error(`No recipe for ${effectId}.`);
+  const common = {
+    negativePrompt: shot.negativePrompt.trim(),
+    model: STORYBOARD_MODEL,
+    resolution: shot.resolution ?? doc.resolution,
+    ...(variantId ? { variantId } : {}),
+  };
+  if (effectId === "camera-angle") {
+    const { azimuth, elevation, distance } = step.angle;
+    return {
+      kind: "ic-lora",
+      recipeId,
+      body: {
+        contract_version: 1,
+        inputs: { video: { assetId: inputAssetId } },
+        params: {
+          ...common,
+          // The adapter knows only this phrase: an automatic rewrite would break it.
+          prompt: `crossview. new camera angle: ${azimuth}, ${elevation}, ${distance}.`,
+          promptProvenance: "enhanced",
+        },
+      },
+    };
+  }
+  if (effectId === "outpaint") {
+    return {
+      kind: "ic-lora",
+      recipeId,
+      body: {
+        contract_version: 1,
+        inputs: { video: { assetId: inputAssetId } },
+        params: {
+          ...common,
+          // Empty is fine: the model continues the scene into the new room.
+          prompt: [step.text.trim(), step.text.trim() ? doc.style.trim() : ""].filter(Boolean).join(" "),
+          outpaint: step.room,
+          promptProvenance: "typed",
+        },
+      },
+    };
+  }
   // Water is told what water to add; the other effects keep the scene and add their own words.
   const prompt =
     effectId === "water-simulation"

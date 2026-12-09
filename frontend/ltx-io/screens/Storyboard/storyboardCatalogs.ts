@@ -48,6 +48,8 @@ const EFFECT_NAMES: Record<StoryboardEffectId, string> = {
   "extend-end": "Extend: add seconds after",
   "extend-start": "Extend: add seconds before",
   retake: "Retake: redo a part",
+  "camera-angle": "Camera angle: film it from elsewhere",
+  outpaint: "Widen the frame (outpainting)",
   "clean-plate": "Clean Plate: remove people and cars",
   "water-simulation": "Water: add rain, a river, splashes",
   "upscale-4k": "Upscale to 4K",

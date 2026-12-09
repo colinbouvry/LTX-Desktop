@@ -22,6 +22,7 @@ from api_types import (
     InputAssetRef,
     LTXLocalModelId,
     LTXVideoGenAspectRatio,
+    OutpaintPads,
     TargetResolution,
 )
 from _routes._errors import HTTPError
@@ -280,12 +281,28 @@ class IcLoraRecipeExecutor:
         cropped: Path | None = None
         padded: Path | None = None
         guide: Path | None = None
+        # Outpainting keeps the whole clip and sets it on a larger canvas: the run is sized
+        # for the canvas, and the pads are in the clip's pixels.
+        pads = (
+            OutpaintPads(
+                left=round(meta.width * params.outpaint.left),
+                right=round(meta.width * params.outpaint.right),
+                top=round(meta.height * params.outpaint.top),
+                bottom=round(meta.height * params.outpaint.bottom),
+            )
+            if params.outpaint is not None
+            else None
+        )
+        canvas_size = (
+            (meta.width + pads.left + pads.right, meta.height + pads.top + pads.bottom)
+            if pads is not None
+            else (meta.width, meta.height)
+        )
         try:
             aspect = cast(
                 LTXVideoGenAspectRatio,
                 find_closest_aspect_ratio_option(
-                    meta.width,
-                    meta.height,
+                    *canvas_size,
                     get_args(LTXVideoGenAspectRatio),
                 ),
             )
@@ -308,7 +325,8 @@ class IcLoraRecipeExecutor:
                     keep_audio=params.audioMode == "source" and meta.audioStreamCount > 0,
                     output_fps=output_fps,
                     # A cutout keeps the whole frame. The clip is fitted into the canvas below.
-                    crop=not self._cutout,
+                    # Outpainting keeps it too: the room around it changes the shape.
+                    crop=not self._cutout and pads is None,
                 )
             # Inside the try so a resolution with no local cell becomes a capability
             # failure, the same as image-to-video's pixel lookup.
@@ -429,6 +447,7 @@ class IcLoraRecipeExecutor:
                 carry_frames=params.carryFrames,
                 max_window_frames=params.maxWindowFrames,
                 variant_id=params.loras[0].variantId,
+                outpaint_pads=pads,
                 control_values=(
                     {IC_LORA_CONTROL_TYPE_ID: params.controlType}
                     if params.controlType is not None

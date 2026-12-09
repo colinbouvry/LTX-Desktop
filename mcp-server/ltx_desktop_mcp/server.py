@@ -10,12 +10,13 @@ from __future__ import annotations
 import asyncio
 import json
 from dataclasses import dataclass, field
-from typing import Any
+from typing import Annotated, Any, Literal
 
 from mcp.server.mcpserver import MCPServer
+from pydantic import Field
 from mcp.types import ToolAnnotations
 
-from . import client, media
+from . import client, media, storyboard
 from .models import (
     AspectRatio,
     Azimuth,
@@ -565,6 +566,389 @@ async def ltx_crossview(
         "markdown",
         "CrossView started",
     )
+
+
+# ---------------------------------------------------------------------------------------
+# Storyboard: the app's queue, one shot at a time.
+#
+# These tools use the generation queue (POST /api/generations/...), not the single blocking
+# slot above: each call queues a job and returns its id at once, jobs run one after another,
+# and ltx_queue_status reports them, with their output paths once done. Files are passed by
+# path; the tools add them to the app's assets first.
+# ---------------------------------------------------------------------------------------
+
+_WRITE = ToolAnnotations(
+    read_only_hint=False, destructive_hint=False, idempotent_hint=False, open_world_hint=False
+)
+
+
+async def _asset_id(path: str) -> str:
+    """The app asset of a file on this computer (ingesting it is idempotent per file)."""
+    asset = await client.request("POST", "/api/assets", json_body={"path": path})
+    return str(asset["id"])
+
+
+async def _queue(route: str, body: dict[str, Any], what: str, next_step: str) -> str:
+    generation = await client.request("POST", route, json_body=body)
+    return _render(
+        {
+            "generation_id": generation["id"],
+            "status": generation.get("status"),
+            "queued": what,
+            "next_step": next_step,
+        },
+        "markdown",
+        "Queued",
+    )
+
+
+_POLL = "Call ltx_queue_status with this generation_id; once it succeeded, it lists the output path."
+
+
+@mcp.tool(name="ltx_storyboard_image", title="Make the image of a storyboard shot", annotations=_WRITE)
+async def ltx_storyboard_image(
+    ingredient_image_paths: list[str],
+    shot: Prompt,
+    ingredients_description: str = "",
+    style: str = "",
+    aspect_ratio: AspectRatio = "16:9",
+    resolution: Literal["540p", "720p", "1080p"] = "720p",
+    image_strength: Annotated[float, Field(ge=0.0, le=2.0)] = storyboard.DEFAULT_IMAGE_STRENGTH,
+    seed: Seed = None,
+    negative_prompt: NegativePrompt = None,
+) -> str:
+    """Queue the image of one storyboard shot, with the same character, props or places in every shot.
+
+    The Ingredients IC-LoRA reads photos of what the shot shows (a character from the front,
+    three-quarter and profile works best) and makes one image of the scene. Approve it, then
+    turn it into a clip with ltx_storyboard_clip. Make several shots with the same photos
+    and description to keep the character the same across the film.
+
+    Args:
+        ingredient_image_paths: 1 to 10 absolute paths of the ingredients' photos. Too few
+            angles? ltx_storyboard_views makes more from one photo.
+        shot: What the shot shows, e.g. "She stands on the balcony and looks out over Paris".
+        ingredients_description: Who or what is in the photos, e.g. "Elise: a woman in her
+            thirties with freckles and dark wavy hair. The red car: a 1960s convertible."
+        style: Style and setting shared by every shot, e.g. "Cinematic, warm evening light".
+        aspect_ratio: The film's frame.
+        resolution: 720p is a good balance; the clip can be upscaled later.
+        image_strength: Ingredients strength. 1.35 keeps the face; lower it when a style
+            LoRA must take over, raise it when the face drifts.
+        seed: Fixed seed, to remake the same image.
+        negative_prompt: What to avoid on top of the built-in list.
+
+    Returns:
+        The generation id of the queued image.
+    """
+    if not 1 <= len(ingredient_image_paths) <= storyboard.MAX_INGREDIENT_IMAGES:
+        return f"Give 1 to {storyboard.MAX_INGREDIENT_IMAGES} ingredient photos."
+    asset_ids = [await _asset_id(path) for path in ingredient_image_paths]
+    body = storyboard.still_body(
+        asset_ids,
+        ingredients=ingredients_description,
+        shot=shot,
+        style=style,
+        aspect_ratio=aspect_ratio,
+        resolution=resolution,
+        strength=image_strength,
+        seed=seed,
+        negative_prompt=negative_prompt,
+    )
+    return await _queue("/api/generations/ic-lora-recipes/ingredients", body, "shot image", _POLL)
+
+
+@mcp.tool(name="ltx_storyboard_views", title="Make more angles of an ingredient from one photo", annotations=_WRITE)
+async def ltx_storyboard_views(
+    image_path: str,
+    subject: str = "",
+    resolution: Literal["540p", "720p", "1080p"] = "720p",
+) -> str:
+    """Queue a short clip that turns a character from facing the camera to its profile.
+
+    Step one of making three-quarter and profile views from a single front photo. When the
+    clip has succeeded, call ltx_storyboard_take_views on its output path to get the views,
+    then use them as ingredient photos in ltx_storyboard_image.
+
+    Args:
+        image_path: Absolute path of the photo, ideally facing the camera.
+        subject: Who it is, e.g. "Elise, a woman in her thirties with freckles". Helps the
+            model keep the face.
+        resolution: Size of the clip, and so of the views.
+
+    Returns:
+        The generation id of the queued clip.
+    """
+    body = storyboard.turnaround_body(await _asset_id(image_path), subject=subject, resolution=resolution)
+    return await _queue(
+        "/api/generations/image-to-video",
+        body,
+        "turnaround clip",
+        "Call ltx_queue_status with this generation_id; once it succeeded, pass its output "
+        "path to ltx_storyboard_take_views.",
+    )
+
+
+@mcp.tool(
+    name="ltx_storyboard_take_views",
+    title="Take the views from a turnaround clip",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    ),
+)
+async def ltx_storyboard_take_views(
+    video_path: str, views: Annotated[int, Field(ge=1, le=6)] = 3
+) -> str:
+    """Take evenly spaced images along a turnaround clip: three-quarter views, then the profile.
+
+    The clip's first frame is the photo it came from, so it is skipped; the last view is the
+    final frame (the full profile).
+
+    Args:
+        video_path: Absolute path of the clip ltx_storyboard_views made.
+        views: How many images to take.
+
+    Returns:
+        The paths of the images, in turning order.
+    """
+    asset_id = await _asset_id(video_path)
+    paths: list[str] = []
+    for at_sec in storyboard.turnaround_times(views):
+        frame = await client.request(
+            "POST", f"/api/assets/{asset_id}/extract-frame", json_body={"atSec": at_sec}
+        )
+        paths.append(str(frame["path"]))
+    lines = [f"{len(paths)} views:"]
+    lines.extend(f"- {path}" for path in paths)
+    lines.append("\nAdd them to the ingredient photos of ltx_storyboard_image.")
+    return "\n".join(lines)
+
+
+@mcp.tool(name="ltx_storyboard_clip", title="Make the clip of a storyboard shot", annotations=_WRITE)
+async def ltx_storyboard_clip(
+    start_image_path: str,
+    action: Prompt,
+    duration_seconds: Annotated[int, Field(ge=2, le=20)] = 5,
+    end_image_path: str | None = None,
+    style: str = "",
+    resolution: Literal["540p", "720p", "1080p"] = "720p",
+    aspect_ratio: Literal["auto", "21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"] = "auto",
+    fps: Fps = 24,
+    camera_motion: Literal[
+        "none", "static", "dolly_in", "dolly_out", "dolly_left", "dolly_right", "jib_up",
+        "jib_down", "focus_shift",
+    ] = "none",
+    model: Literal["ltx-2.5-fast", "ltx-2.3-fast"] = "ltx-2.5-fast",
+    seed: Seed = None,
+    negative_prompt: str = "",
+) -> str:
+    """Queue the clip of a shot: it starts exactly on the shot's image.
+
+    Give end_image_path (the next shot's image) for a seamless cut into the next shot.
+
+    Args:
+        start_image_path: Absolute path of the shot's image (from ltx_storyboard_image).
+        action: What happens in the shot, as one continuous take.
+        duration_seconds: Length of the clip.
+        end_image_path: Optional image the clip ends on.
+        style: The film's style, the same words as for the images.
+        resolution: Size of the clip.
+        aspect_ratio: "auto" keeps the image's shape.
+        fps: Frame rate.
+        camera_motion: A camera move, or none.
+        model: The LTX model.
+        seed: Fixed seed, to remake the same clip.
+        negative_prompt: What to avoid.
+
+    Returns:
+        The generation id of the queued clip.
+    """
+    start = await _asset_id(start_image_path)
+    end = await _asset_id(end_image_path) if end_image_path else None
+    body = storyboard.image_to_video_body(
+        start,
+        prompt=" ".join(part for part in (action.strip(), style.strip()) if part),
+        end_asset_id=end,
+        duration=duration_seconds,
+        resolution=resolution,
+        aspect_ratio=aspect_ratio,
+        fps=fps,
+        camera_motion=camera_motion,
+        model=model,
+        seed=seed,
+        negative_prompt=negative_prompt.strip(),
+    )
+    return await _queue("/api/generations/image-to-video", body, "shot clip", _POLL)
+
+
+@mcp.tool(name="ltx_storyboard_effect", title="Run a film effect on a clip", annotations=_WRITE)
+async def ltx_storyboard_effect(
+    video_path: str,
+    effect: storyboard.Effect,
+    text: str = "",
+    scene: str = "",
+    style: str = "",
+    seconds: Annotated[float | None, Field(ge=2, le=20)] = None,
+    start_seconds: Annotated[float, Field(ge=0)] = 0.0,
+    azimuth: Azimuth = "to the right",
+    elevation: Elevation = "same height",
+    distance: Distance = "same distance",
+    room_left: Annotated[float, Field(ge=0.0, le=1.0)] = 0.15,
+    room_right: Annotated[float, Field(ge=0.0, le=1.0)] = 0.15,
+    room_top: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
+    room_bottom: Annotated[float, Field(ge=0.0, le=1.0)] = 0.0,
+    resolution: Literal["540p", "720p", "1080p"] = "720p",
+    negative_prompt: str = "",
+) -> str:
+    """Queue one post-production step on a clip. Chain them by running the next on this one's output.
+
+    Effects:
+    - extend-end / extend-start: add `seconds` (2-20) after or before; `text` says what happens.
+    - retake: redo `seconds` (2-10) from `start_seconds`; `text` says what happens instead.
+    - camera-angle: the same moment filmed from elsewhere (azimuth, elevation, distance).
+      Small moves work best; chain two for a bigger one.
+    - outpaint: widen the frame; room_* is the share added on each side (0.15 left and right
+      turns 16:9 into about 21:9). `text` optionally says what fills the new room.
+    - clean-plate: remove people and vehicles. water-simulation: rain, a river, splashes
+      (`text` describes the water). day-to-night, colorization (`text`: the colors),
+      restore, deblur, decompression, refine-details.
+    - upscale-4k: refine to 2160p. Run it last: extend, retake and outpaint work up to 1080p.
+
+    IC-LoRA effects need their adapter downloaded in LTX Desktop.
+
+    Args:
+        video_path: Absolute path of the clip.
+        effect: Which step to run.
+        text: The effect's own words (see above).
+        scene: What the shot shows; the clean-up effects keep it, extend and retake use it
+            when `text` is empty.
+        style: The film's style.
+        seconds: Extend: seconds added. Retake: seconds redone.
+        start_seconds: Retake: where the part to redo starts.
+        azimuth: Camera angle: side.
+        elevation: Camera angle: height.
+        distance: Camera angle: distance.
+        room_left: Outpaint: share of the width added on the left.
+        room_right: Outpaint: share of the width added on the right.
+        room_top: Outpaint: share of the height added on top.
+        room_bottom: Outpaint: share of the height added at the bottom.
+        resolution: Size of the result (upscale-4k always makes 2160p).
+        negative_prompt: What to avoid.
+
+    Returns:
+        The generation id of the queued step.
+    """
+    if effect == "outpaint" and max(room_left, room_right, room_top, room_bottom) <= 0:
+        return "Outpaint needs room on at least one side."
+    route, body = storyboard.effect_request(
+        effect,
+        await _asset_id(video_path),
+        scene=scene,
+        style=style,
+        text=text,
+        seconds=seconds,
+        start_seconds=start_seconds,
+        angle=(azimuth, elevation, distance),
+        room={"left": room_left, "right": room_right, "top": room_top, "bottom": room_bottom},
+        resolution=resolution,
+        negative_prompt=negative_prompt.strip(),
+    )
+    return await _queue(route, body, effect, _POLL)
+
+
+@mcp.tool(
+    name="ltx_queue_status",
+    title="Check queued generations",
+    annotations=ToolAnnotations(
+        read_only_hint=True, destructive_hint=False, idempotent_hint=True, open_world_hint=False
+    ),
+)
+async def ltx_queue_status(
+    generation_ids: list[str] | None = None, response_format: ResponseFormat = "markdown"
+) -> str:
+    """Report queued generations: status, error, and output paths once they succeeded.
+
+    Without ids, lists what is running and waiting in the queue (from the app too).
+
+    Args:
+        generation_ids: The ids the storyboard tools returned.
+        response_format: "markdown" (default) or "json".
+
+    Returns:
+        One entry per generation.
+    """
+    if not generation_ids:
+        snapshot = await client.request("GET", "/api/generation-queue")
+        rows = []
+        for group in ("active", "queued"):
+            for entry in snapshot.get(group) or []:
+                generation = entry.get("generation") or {}
+                progress = entry.get("progress") or {}
+                rows.append(
+                    {
+                        "generation_id": generation.get("id"),
+                        "feature": generation.get("feature"),
+                        "status": generation.get("status"),
+                        "progress_percent": progress.get("progress"),
+                    }
+                )
+        if response_format == "json":
+            return json.dumps(rows, indent=2, ensure_ascii=False)
+        if not rows:
+            return "The queue is empty."
+        return "\n".join(
+            [f"## Queue ({len(rows)})"]
+            + [
+                f"- {row['generation_id']} {row['feature']}: {row['status']}"
+                + (f" {row['progress_percent']}%" if row["progress_percent"] is not None else "")
+                for row in rows
+            ]
+        )
+
+    results = []
+    for generation_id in generation_ids:
+        generation = await client.request("GET", f"/api/generations/{generation_id}")
+        results.append(
+            {
+                "generation_id": generation_id,
+                "feature": generation.get("feature"),
+                "status": generation.get("status"),
+                "error": generation.get("error_message") or generation.get("error_code"),
+                "outputs": [
+                    output.get("path") for output in generation.get("outputs") or [] if output.get("path")
+                ],
+            }
+        )
+    if response_format == "json":
+        return json.dumps(results, indent=2, ensure_ascii=False)
+    lines = []
+    for row in results:
+        line = f"- {row['generation_id']} {row['feature']}: **{row['status']}**"
+        if row["error"]:
+            line += f" ({row['error']})"
+        lines.append(line)
+        lines.extend(f"  - output: {path}" for path in row["outputs"])
+    return "\n".join(lines)
+
+
+@mcp.tool(
+    name="ltx_queue_cancel",
+    title="Cancel a queued generation",
+    annotations=ToolAnnotations(
+        read_only_hint=False, destructive_hint=True, idempotent_hint=True, open_world_hint=False
+    ),
+)
+async def ltx_queue_cancel(generation_id: str) -> str:
+    """Cancel a queued or running generation (one the storyboard tools returned).
+
+    Args:
+        generation_id: The id to cancel.
+
+    Returns:
+        Its status after the request.
+    """
+    generation = await client.request("POST", f"/api/generations/{generation_id}/cancel")
+    return f"{generation_id}: {generation.get('status', 'cancel requested')}."
 
 
 def main() -> None:

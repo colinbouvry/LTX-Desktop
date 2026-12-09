@@ -89,7 +89,7 @@ export function ShotCard({
   onToggleApproved: () => void;
   onGenerateVideo: () => void;
   onSetEffects: (effectIds: StoryboardEffectId[]) => void;
-  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>) => void;
+  onEditEffect: (index: number, patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">>) => void;
   onRetryEffectsFrom: (index: number) => void;
   onToggleIngredient: (ingredientId: string) => void;
   hdrRunning: boolean;

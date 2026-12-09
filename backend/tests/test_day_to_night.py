@@ -531,7 +531,8 @@ def test_every_ic_lora_recipe_stays_a_home_recipe_until_a_new_field_is_classifie
     catalog = parse_lora_catalog(catalog_path.read_text())
     for recipe in IC_LORA_RECIPES.values():
         item = next(entry for entry in catalog.ic_loras if entry.id == recipe.catalog_id)
-        assert item.is_home_recipe(), recipe.recipe_id
+        # Outpainting has a canvas control, so Home has no form for it; the Storyboard runs it.
+        assert item.is_home_recipe() or (recipe.outpaint and not recipe.listed), recipe.recipe_id
     assert frozenset(IcLoraCatalogItem.model_fields) == _HOME_RECIPE_FIELDS
 
 
@@ -1046,7 +1047,9 @@ def test_ic_lora_recipe_table_matches_shared_json() -> None:
     contract = json.loads(contract_path.read_text(encoding="utf-8"))
     expected = {entry["id"]: (entry["catalogId"], entry["kind"]) for entry in contract}
     actual = {
-        recipe.recipe_id: (recipe.catalog_id, recipe.kind) for recipe in IC_LORA_RECIPES.values()
+        recipe.recipe_id: (recipe.catalog_id, recipe.kind)
+        for recipe in IC_LORA_RECIPES.values()
+        if recipe.listed
     }
     assert actual == expected
     # The frontend offers the high cells of these recipes without the flag. The backend allows the same set.

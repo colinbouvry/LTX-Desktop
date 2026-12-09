@@ -9133,6 +9133,16 @@
             "title": "Negativeprompt",
             "type": "string"
           },
+          "outpaint": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/OutpaintShare"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "prompt": {
             "default": "",
             "title": "Prompt",
@@ -12387,6 +12397,42 @@
           "bottom"
         ],
         "title": "OutpaintPads",
+        "type": "object"
+      },
+      "OutpaintShare": {
+        "additionalProperties": false,
+        "description": "Room to add on each side of the clip, as a share of its width (left, right) or height.",
+        "properties": {
+          "bottom": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Bottom",
+            "type": "number"
+          },
+          "left": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Left",
+            "type": "number"
+          },
+          "right": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Right",
+            "type": "number"
+          },
+          "top": {
+            "default": 0.0,
+            "maximum": 1.0,
+            "minimum": 0.0,
+            "title": "Top",
+            "type": "number"
+          }
+        },
+        "title": "OutpaintShare",
         "type": "object"
       },
       "OutputGenerationParams": {

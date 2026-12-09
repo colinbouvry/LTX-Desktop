@@ -3190,8 +3190,21 @@ class IcLoraRecipeParams(_IcLoraRecipeCore):
     variantId: str | None = None
 
 
+class OutpaintShare(BaseModel):
+    """Room to add on each side of the clip, as a share of its width (left, right) or height."""
+
+    model_config = ConfigDict(strict=True, extra="forbid")
+    left: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    right: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    top: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+    bottom: float = Field(default=0.0, ge=0.0, le=1.0, allow_inf_nan=False)
+
+
 class IcLoraVideoRecipeParams(IcLoraRecipeParams):
     """Create-body params of a video recipe."""
+
+    # The room an outpainting recipe adds around the clip. Required there, refused elsewhere.
+    outpaint: OutpaintShare | None = None
 
     # Only a recipe whose catalog entry has a control_type control takes it. Create fills the
     # catalog default when it is omitted, and refuses it for any other recipe.
@@ -3319,6 +3332,7 @@ class IcLoraVideoRecipeStoredParams(IcLoraRecipeStoredParams):
     """Stored params of a video recipe."""
 
     controlType: IcLoraControlType | None = None
+    outpaint: OutpaintShare | None = None
 
 
 class IcLoraRecipeInputs(BaseModel):

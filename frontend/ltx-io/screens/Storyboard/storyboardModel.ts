@@ -37,6 +37,8 @@ export const STORYBOARD_EFFECTS = [
   "extend-end",
   "extend-start",
   "retake",
+  "camera-angle",
+  "outpaint",
   "clean-plate",
   "water-simulation",
   "day-to-night",
@@ -51,6 +53,20 @@ export const STORYBOARD_EFFECTS = [
 export const STORYBOARD_EDIT_EFFECTS = ["extend-end", "extend-start", "retake"] as const;
 export const EXTEND_SECONDS = { min: 2, max: 20, default: 4 } as const;
 export const RETAKE_SECONDS = { min: 2, max: 10, default: 2 } as const;
+/** The camera moves the CrossView adapter knows, in its own words. */
+export const CAMERA_AZIMUTHS = [
+  "same angle",
+  "slightly to the left",
+  "slightly to the right",
+  "to the left",
+  "to the right",
+  "far to the left",
+  "far to the right",
+] as const;
+export const CAMERA_ELEVATIONS = ["lower", "same height", "higher"] as const;
+export const CAMERA_DISTANCES = ["closer", "same distance", "further"] as const;
+/** Room outpainting can add on one side, as a share of the frame's width or height. */
+export const OUTPAINT_SHARES = [0, 0.1, 0.15, 0.25, 0.5, 1] as const;
 /** Ingredients takes at most this many photos, common and per-shot together. */
 export const STORYBOARD_MAX_IMAGES = 10;
 /** The Ingredients still stacks at most this many LoRAs on top of its own. */
@@ -104,6 +120,18 @@ const effectStepSchema = z.object({
   // Extend: seconds added. Retake: seconds redone, from ``start``.
   seconds: z.number().default(EXTEND_SECONDS.default),
   start: z.number().default(0),
+  // Camera angle: where the new camera stands.
+  angle: z
+    .object({
+      azimuth: z.enum(CAMERA_AZIMUTHS),
+      elevation: z.enum(CAMERA_ELEVATIONS),
+      distance: z.enum(CAMERA_DISTANCES),
+    })
+    .default({ azimuth: "to the right", elevation: "same height", distance: "same distance" }),
+  // Outpaint: the room added on each side. The default turns 16:9 into about 21:9.
+  room: z
+    .object({ left: z.number(), right: z.number(), top: z.number(), bottom: z.number() })
+    .default({ left: 0.15, right: 0.15, top: 0, bottom: 0 }),
   job: jobSchema.extend({ fromAssetId: z.string() }).nullable(),
 });
 
@@ -485,6 +513,8 @@ function newEffectStep(effectId: StoryboardEffectId): StoryboardEffectStep {
     text: "",
     seconds: effectId === "retake" ? RETAKE_SECONDS.default : EXTEND_SECONDS.default,
     start: 0,
+    angle: { azimuth: "to the right", elevation: "same height", distance: "same distance" },
+    room: { left: 0.15, right: 0.15, top: 0, bottom: 0 },
     job: null,
   };
 }
@@ -516,7 +546,7 @@ export function editEffectStep(
   doc: StoryboardDoc,
   shotId: string,
   index: number,
-  patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>,
+  patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">>,
 ): StoryboardDoc {
   return mapShot(doc, shotId, (shot) => ({
     ...shot,

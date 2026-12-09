@@ -347,4 +347,43 @@ describe("storyboard model", () => {
       assert.equal(upscale.body.params.resolution, "2160p");
     }
   });
+  it("films a new camera angle with the adapter's own phrase, and widens with the room of each side", () => {
+    let doc = setEffects(boardWithClips(["a"]), "a", ["camera-angle", "outpaint"]);
+    doc = editEffectStep(doc, "a", 0, {
+      angle: { azimuth: "slightly to the left", elevation: "higher", distance: "closer" },
+    });
+    doc = editEffectStep(doc, "a", 1, { room: { left: 0, right: 0.25, top: 0.1, bottom: 0 } });
+    const shot = doc.shots[0];
+
+    const angle = toEffectRequest(doc, shot, shot.effects[0], "clip", null);
+    assert.equal(angle.kind, "ic-lora");
+    if (angle.kind === "ic-lora") {
+      assert.equal(angle.recipeId, "crossview-prompt");
+      assert.equal(
+        angle.body.params.prompt,
+        "crossview. new camera angle: slightly to the left, higher, closer.",
+      );
+      // Not rewritten: the adapter only knows this phrase.
+      assert.equal(angle.body.params.promptProvenance, "enhanced");
+    }
+    const widen = toEffectRequest(doc, shot, shot.effects[1], "clip", null);
+    assert.equal(widen.kind, "ic-lora");
+    if (widen.kind === "ic-lora") {
+      assert.equal(widen.recipeId, "outpainting");
+      assert.deepEqual(widen.body.params.outpaint, { left: 0, right: 0.25, top: 0.1, bottom: 0 });
+      // Nothing written: the model continues the scene.
+      assert.equal(widen.body.params.prompt, "");
+    }
+  });
+
+  it("opens effect steps saved before their words, timing, angle and room existed", () => {
+    const doc = setEffects(boardWithClips(["a"]), "a", ["deblur"]);
+    const saved = JSON.parse(JSON.stringify(doc)) as { shots: { effects: Record<string, unknown>[] }[] };
+    saved.shots[0].effects = [{ effectId: "deblur", job: null }];
+    const step = parseStoryboardDoc(JSON.stringify(saved)).shots[0].effects[0];
+    assert.equal(step.effectId, "deblur");
+    assert.equal(step.text, "");
+    assert.deepEqual(step.angle, { azimuth: "to the right", elevation: "same height", distance: "same distance" });
+    assert.deepEqual(step.room, { left: 0.15, right: 0.15, top: 0, bottom: 0 });
+  });
 });

@@ -73,7 +73,7 @@ type StoryboardStore = {
   editEffectStep: (
     shotId: string,
     index: number,
-    patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start">>,
+    patch: Partial<Pick<StoryboardEffectStep, "text" | "seconds" | "start" | "angle" | "room">>,
   ) => void;
   startEffect: (shotId: string, index: number, generationId: string, fromAssetId: string) => void;
   clearEffectsFrom: (shotId: string, index: number) => void;

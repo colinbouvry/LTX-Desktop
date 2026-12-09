@@ -83,6 +83,12 @@ class IcLoraRecipe:
     # The job sends the prompt as it stands, with no automatic rewrite. Motion Track wraps
     # the prompt in a camera lock that a rewrite would change. Manual Enhance still works.
     skips_prompt_enhancement: bool = False
+    # Home lists the recipe (it is in shared/ic-lora-recipes.json). The Storyboard also runs
+    # recipes Home does not list: a new camera angle, and outpainting.
+    listed: bool = True
+    # The clip is set on a larger canvas (``outpaint`` params) and the model fills the room.
+    # Its catalog entry has a canvas control, so Home has no form for it.
+    outpaint: bool = False
 
     def __post_init__(self) -> None:
         if self.prompt_template is None:
@@ -194,6 +200,13 @@ IC_LORA_RECIPES: dict[str, IcLoraRecipe] = {
         skips_prompt_enhancement=True,
     ),
     "video-guide": IcLoraRecipe(recipe_id="video-guide", catalog_id="video-guide"),
+    # Not on Home: the Storyboard sends the catalog's fixed camera-angle phrase.
+    "crossview-prompt": IcLoraRecipe(
+        recipe_id="crossview-prompt", catalog_id="crossview-prompt", listed=False
+    ),
+    "outpainting": IcLoraRecipe(
+        recipe_id="outpainting", catalog_id="outpainting", listed=False, outpaint=True
+    ),
 }
 
 
@@ -213,6 +226,11 @@ def queued_ic_lora_recipes() -> tuple[IcLoraRecipe, ...]:
     return tuple(IC_LORA_RECIPES.values())
 
 
+def listed_ic_lora_recipes() -> tuple[IcLoraRecipe, ...]:
+    """The recipes Home offers, in shared/ic-lora-recipes.json order."""
+    return tuple(recipe for recipe in IC_LORA_RECIPES.values() if recipe.listed)
+
+
 def _recipe_item(
     recipe_id: str, catalog: LoraCatalogProvider, *, kind: IcLoraRecipeKind
 ) -> tuple[IcLoraRecipe, IcLoraCatalogItem]:
@@ -225,7 +243,7 @@ def _recipe_item(
             f"Catalog id '{recipe.catalog_id}' for recipe '{recipe_id}' not found",
             code="IC_LORA_UNKNOWN",
         )
-    if not item.is_home_recipe():
+    if not item.is_home_recipe() and not (recipe.outpaint and _is_outpaint_entry(item)):
         raise RecipeCreateError(
             f"'{item.id}' needs its own form",
             code="IC_LORA_UNSUPPORTED_RECIPE",
@@ -236,6 +254,36 @@ def _recipe_item(
             code="INVALID_GENERATION_SPEC",
         )
     return recipe, item
+
+
+def _is_outpaint_entry(item: IcLoraCatalogItem) -> bool:
+    """A video entry whose only preprocessing is the outpaint canvas, with stage 2 skipped."""
+    return (
+        item.input is not None
+        and item.input.kind == "video"
+        and [step.utility for step in item.preprocessing] == ["outpaint_canvas"]
+        and item.default_settings.skip_stage_2
+        and not item.allows_reference_image
+    )
+
+
+def _check_outpaint(recipe: IcLoraRecipe, req: CreateIcLoraRecipeRequest) -> None:
+    """Outpainting needs room on at least one side, at a local cell; other recipes take none."""
+    room = req.params.outpaint
+    if not recipe.outpaint:
+        if room is not None:
+            raise RecipeCreateError(
+                f"'{recipe.recipe_id}' takes no outpaint room.", code="INVALID_GENERATION_SPEC"
+            )
+        return
+    if room is None or max(room.left, room.right, room.top, room.bottom) <= 0:
+        raise RecipeCreateError(
+            "Outpainting needs room on at least one side.", code="INVALID_GENERATION_SPEC"
+        )
+    if req.params.resolution in ("1440p", "2160p"):
+        raise RecipeCreateError(
+            "Outpainting runs at 1080p or below.", code="INVALID_GENERATION_SPEC"
+        )
 
 
 def _resolve_checkpoint(
@@ -333,6 +381,7 @@ def resolve_ic_lora_recipe_create(
 ) -> tuple[IcLoraRecipe, IcLoraCatalogItem, IcLoraVideoRecipeStoredParams]:
     """Validate a recipe create and return the stored params, including ``loras``."""
     recipe, item = _recipe_item(recipe_id, catalog, kind="video")
+    _check_outpaint(recipe, req)
     if req.inputs.image is None and item.reference_image_required:
         raise RecipeCreateError(
             "Reference image is required.", code="INVALID_GENERATION_SPEC"

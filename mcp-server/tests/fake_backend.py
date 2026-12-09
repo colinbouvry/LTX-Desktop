@@ -29,6 +29,12 @@ class FakeState:
     require_token: str | None = None
     loras: list[dict[str, Any]] = field(default_factory=list)
     generate_calls: list[dict[str, Any]] = field(default_factory=list)
+    # The generation queue: files added as assets, queued creates by route, and the
+    # generations GET /api/generations/{id} returns.
+    ingested: list[str] = field(default_factory=list)
+    queued: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
+    generations: dict[str, dict[str, Any]] = field(default_factory=dict)
+    frames: list[tuple[str, float | None]] = field(default_factory=list)
 
 
 def build_app(state: FakeState) -> Starlette:
@@ -104,8 +110,38 @@ def build_app(state: FakeState) -> Starlette:
     async def gpu_info(request: Request) -> JSONResponse:
         return JSONResponse({"gpu_name": "Fake GPU", "vram_gb": 31})
 
+    async def ingest_asset(request: Request) -> JSONResponse:
+        path = (await request.json())["path"]
+        state.ingested.append(path)
+        return JSONResponse({"id": f"asset-{len(state.ingested)}", "path": path})
+
+    async def create_generation(request: Request) -> JSONResponse:
+        route = request.url.path
+        state.queued.append((route, await request.json()))
+        generation = {"id": f"gen-{len(state.queued)}", "feature": route.rsplit("/", 1)[-1], "status": "queued"}
+        state.generations.setdefault(generation["id"], {**generation, "outputs": []})
+        return JSONResponse(generation)
+
+    async def get_generation(request: Request) -> JSONResponse:
+        generation = state.generations.get(request.path_params["generation_id"])
+        if generation is None:
+            return JSONResponse({"code": "HTTP_404", "message": "GENERATION_NOT_FOUND"}, status_code=404)
+        return JSONResponse(generation)
+
+    async def extract_frame(request: Request) -> JSONResponse:
+        at_sec = (await request.json()).get("atSec")
+        state.frames.append((request.path_params["asset_id"], at_sec))
+        return JSONResponse({"id": f"frame-{len(state.frames)}", "path": f"C:\\frames\\{len(state.frames)}.png"})
+
     return Starlette(
         routes=[
+            Route("/api/assets", ingest_asset, methods=["POST"]),
+            Route("/api/assets/{asset_id}/extract-frame", extract_frame, methods=["POST"]),
+            Route("/api/generations/image-to-video", create_generation, methods=["POST"]),
+            Route("/api/generations/extend", create_generation, methods=["POST"]),
+            Route("/api/generations/retake", create_generation, methods=["POST"]),
+            Route("/api/generations/ic-lora-recipes/{recipe_id}", create_generation, methods=["POST"]),
+            Route("/api/generations/{generation_id}", get_generation),
             Route("/api/generate", generate, methods=["POST"]),
             Route("/api/generate/cancel", cancel, methods=["POST"]),
             Route("/api/generation/progress", progress),
