@@ -28,6 +28,7 @@ import {
   STORYBOARD_RESOLUTIONS,
   effectsReadyToRun,
   finalClip,
+  readStoryboardInbox,
   shotImages,
   shotsNeedingHdr,
   shotsNeedingStill,
@@ -82,6 +83,44 @@ function useRecordFinishedJobs(generations: (Generation | undefined)[]) {
   }, [generations, finishJob]);
 }
 
+/**
+ * Opens a storyboard the MCP server sent, when the screen opens or the window comes back.
+ * The inbox is emptied as soon as it is read, whatever the answer: a second focus must not
+ * ask again, and "Cancel" means keeping the current storyboard.
+ */
+function useStoryboardInbox() {
+  const runtime = useExploreRuntime();
+  const confirm = useConfirmStoryboardAction();
+  const reading = useRef(false);
+  useEffect(() => {
+    const check = async () => {
+      if (reading.current) return;
+      reading.current = true;
+      try {
+        const result = await runtime.api.getStoryboardInbox();
+        if (!result.ok || result.data == null) return;
+        await runtime.api.clearStoryboardInbox();
+        const inbox = readStoryboardInbox(result.data);
+        if (!inbox) return;
+        const count = inbox.doc.shots.length;
+        confirm(
+          {
+            title: "Open the storyboard sent by Claude?",
+            description: `Replace the current storyboard with "${inbox.title}" (${count} ${count === 1 ? "shot" : "shots"})?`,
+            confirmLabel: "Replace",
+          },
+          () => useStoryboardStore.getState().replace(inbox.doc),
+        );
+      } finally {
+        reading.current = false;
+      }
+    };
+    void check();
+    window.addEventListener("focus", check);
+    return () => window.removeEventListener("focus", check);
+  }, [runtime.api, confirm]);
+}
+
 function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
   const runtime = useExploreRuntime();
   const confirm = useConfirmStoryboardAction();
@@ -101,6 +140,7 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
   const [error, setError] = useState<string | null>(null);
   const [effectTick, setEffectTick] = useState(0);
 
+  useStoryboardInbox();
   const trackedIds = useMemo(() => trackedGenerationIds(doc), [doc]);
   const generations = useGenerationDetails(trackedIds);
   useRecordFinishedJobs(generations);

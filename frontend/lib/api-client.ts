@@ -474,6 +474,10 @@ export function createApiClient(fetchImpl: BackendFetch) {
     getFeatureFlags: makeEndpointClient(fetchImpl, '/api/feature-flags', 'get'),
     getUiPreferences: makeEndpointClient(fetchImpl, '/api/ui-preferences', 'get'),
 
+    getStoryboardInbox: makeEndpointClient(fetchImpl, '/api/storyboard/inbox', 'get'),
+
+    clearStoryboardInbox: makeEndpointClient(fetchImpl, '/api/storyboard/inbox', 'delete'),
+
     updateFeatureFlags: makeEndpointClient(fetchImpl, '/api/feature-flags', 'patch'),
 
     getGpuInfo: makeEndpointClient(fetchImpl, '/api/gpu-info', 'get'),

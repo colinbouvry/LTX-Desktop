@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from pathlib import Path
 
 import pytest
 from mcp.server.mcpserver.exceptions import ToolError
@@ -185,10 +186,74 @@ async def test_storyboard_image_adds_the_photos_then_queues_one_ingredients_stil
     params = body["params"]
     assert params["output"] == "still"
     assert params["model"] == "ltx-2.5-fast"
+    # Both Ingredients files are on disk: the backend needs to be told which one.
+    assert params["variantId"] == "ltx-2.5__ingredients"
     assert params["prompt"] == (
         "Reference sheet: Elise: a woman with freckles. Generated video: She waves from the "
         "balcony Warm evening light The character's face is clearly visible."
     )
+
+
+@pytest.mark.anyio
+async def test_storyboard_image_leaves_out_the_face_when_the_shot_hides_it(backend):
+    await _call(
+        "ltx_storyboard_image",
+        ingredient_image_paths=[r"C:\elise\face.png"],
+        shot="She walks away down the pier",
+        ingredients_description="Elise: a woman with freckles.",
+        style="Grey dawn",
+        show_face=False,
+    )
+    _, body = backend.state.queued[0]
+    assert body["params"]["prompt"] == (
+        "Reference sheet: Elise: a woman with freckles. Generated video: She walks away down "
+        "the pier Grey dawn"
+    )
+
+
+@pytest.mark.anyio
+async def test_storyboard_image_without_photos_is_text_to_image_in_the_film_frame(backend):
+    await _call(
+        "ltx_storyboard_image",
+        ingredient_image_paths=[],
+        shot="The lighthouse in the storm",
+        ingredients_description="Elise: a woman with freckles.",
+        style="Night, heavy rain",
+        aspect_ratio="16:9",
+        resolution="720p",
+    )
+    assert backend.state.ingested == []
+    route, body = backend.state.queued[0]
+    assert route == "/api/generations/text-to-image"
+    # Shot and style only, and no provider: the app's setting picks the image model.
+    assert body == {
+        "contract_version": 1,
+        "params": {"prompt": "The lighthouse in the storm Night, heavy rain", "width": 1280, "height": 720},
+    }
+
+
+_EXAMPLE = json.loads(
+    (Path(__file__).parents[2] / "shared" / "fixtures" / "storyboard-manifest-example.json").read_text(
+        encoding="utf-8"
+    )
+)
+
+
+@pytest.mark.anyio
+async def test_storyboard_load_sends_the_doc_the_manifest_makes(backend, tmp_path):
+    for ingredient in _EXAMPLE["manifest"]["ingredients"]:
+        for photo in ingredient["photos"]:
+            (tmp_path / photo).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / photo).write_bytes(b"png")
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(_EXAMPLE["manifest"]), encoding="utf-8")
+
+    text = await _call("ltx_storyboard_load", manifest_path=str(manifest_path))
+
+    assert backend.state.inbox == {"title": "Le Gardien du Phare", "doc": _EXAMPLE["doc"]}
+    assert len(backend.state.ingested) == 2
+    # 7 s is not a storyboard length: the nearest, the longer of two, and said so.
+    assert "Shot 02: 7 s -> 8 s" in text
 
 
 @pytest.mark.anyio

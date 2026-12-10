@@ -35,6 +35,19 @@ class FakeState:
     queued: list[tuple[str, dict[str, Any]]] = field(default_factory=list)
     generations: dict[str, dict[str, Any]] = field(default_factory=dict)
     frames: list[tuple[str, float | None]] = field(default_factory=list)
+    # The IC-LoRA catalog: Ingredients has a file per model, as in the real one.
+    ic_loras: list[dict[str, Any]] = field(
+        default_factory=lambda: [
+            {
+                "ic_lora": {
+                    "id": "ingredients",
+                    "download": {"variants": [{"id": "ltx-2.5__ingredients"}, {"id": "ltx-2.3__ingredients"}]},
+                }
+            }
+        ]
+    )
+    # What PUT /api/storyboard/inbox received.
+    inbox: dict[str, Any] | None = None
 
 
 def build_app(state: FakeState) -> Starlette:
@@ -133,8 +146,18 @@ def build_app(state: FakeState) -> Starlette:
         state.frames.append((request.path_params["asset_id"], at_sec))
         return JSONResponse({"id": f"frame-{len(state.frames)}", "path": f"C:\\frames\\{len(state.frames)}.png"})
 
+    async def ic_loras(request: Request) -> JSONResponse:
+        return JSONResponse({"ic_loras": state.ic_loras})
+
+    async def put_inbox(request: Request) -> JSONResponse:
+        state.inbox = await request.json()
+        return JSONResponse({"status": "saved"})
+
     return Starlette(
         routes=[
+            Route("/api/storyboard/inbox", put_inbox, methods=["PUT"]),
+            Route("/api/ic-loras", ic_loras),
+            Route("/api/generations/text-to-image", create_generation, methods=["POST"]),
             Route("/api/assets", ingest_asset, methods=["POST"]),
             Route("/api/assets/{asset_id}/extract-frame", extract_frame, methods=["POST"]),
             Route("/api/generations/image-to-video", create_generation, methods=["POST"]),

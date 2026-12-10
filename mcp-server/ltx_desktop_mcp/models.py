@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Annotated, Literal
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 AspectRatio = Literal["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
 Resolution = Literal["270p", "360p", "540p", "720p", "1080p", "1440p", "2160p"]
@@ -83,3 +83,20 @@ LoraStrength = Annotated[
         le=2.0,
     ),
 ]
+
+
+class StoryboardLora(BaseModel):
+    """A LoRA of a storyboard shot, as the app's Storyboard screen holds it."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    source: Literal["catalog", "custom"] = Field(
+        description="'catalog' for an LTX catalog LoRA (ltx_list_loras), 'custom' for a saved one."
+    )
+    id: str = Field(description="Its catalog id, or the saved LoRA's id.", min_length=1)
+    scale: float = Field(default=1.0, ge=0.0, le=4.0)
+    on_image: bool = Field(
+        default=False,
+        description="Also shapes the shot's image (a style LoRA). Camera-move LoRAs: leave false.",
+    )
+    trigger: str = Field(default="", description="Words it was trained on; added to the prompt.")

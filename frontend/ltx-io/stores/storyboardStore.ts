@@ -80,6 +80,7 @@ type StoryboardStore = {
   finishJob: (generationId: string, assetId: string) => void;
   toggleApproved: (shotId: string) => void;
   reset: () => void;
+  replace: (doc: StoryboardDoc) => void;
 };
 
 /** The one storyboard of this device. It is saved on every change and read back at launch. */
@@ -120,6 +121,7 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
     finishJob: (generationId, assetId) => apply((doc) => finishJob(doc, generationId, assetId)),
     toggleApproved: (shotId) => apply((doc) => toggleApproved(doc, shotId)),
     reset: () => apply(() => emptyStoryboard()),
+    replace: (doc) => apply(() => doc),
   };
 });
 

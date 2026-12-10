@@ -88,6 +88,8 @@ export type ExploreApi = Pick<
   | "trimVideo"
   | "extractAudio"
   | "extractFrame"
+  | "getStoryboardInbox"
+  | "clearStoryboardInbox"
   | "getPromptEnhancer"
   | "enhancePrompt"
   | "getGeneration"

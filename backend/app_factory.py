@@ -35,6 +35,7 @@ from _routes.outputs import router as outputs_router
 from _routes.assets import router as assets_router
 from _routes.generations import router as generations_router
 from _routes.stats import router as stats_router
+from _routes.storyboard import router as storyboard_router
 from _routes.generation_seed import router as generation_seed_router
 from _routes.runtime_policy import router as runtime_policy_router
 from _routes.feature_flags import router as feature_flags_router
@@ -161,6 +162,7 @@ def create_app(
     app.include_router(assets_router)
     app.include_router(generations_router)
     app.include_router(stats_router)
+    app.include_router(storyboard_router)
     app.include_router(generation_seed_router)
     app.include_router(ic_lora_router)
     app.include_router(lora_catalog_router)

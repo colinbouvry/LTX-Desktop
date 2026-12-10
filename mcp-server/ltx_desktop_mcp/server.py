@@ -17,6 +17,7 @@ from pydantic import Field
 from mcp.types import ToolAnnotations
 
 from . import client, media, storyboard
+from . import storyboard_project as project
 from .models import (
     AspectRatio,
     Azimuth,
@@ -32,6 +33,7 @@ from .models import (
     Resolution,
     ResponseFormat,
     Seed,
+    StoryboardLora,
 )
 
 mcp = MCPServer("ltx_desktop_mcp")
@@ -588,8 +590,32 @@ async def _asset_id(path: str) -> str:
     return str(asset["id"])
 
 
+async def _variant_id(catalog_id: str) -> str | None:
+    """The IC-LoRA file the storyboard model runs with, from the backend's catalog."""
+    listing = await client.request("GET", "/api/ic-loras")
+    for entry in listing.get("ic_loras") or []:
+        lora = entry.get("ic_lora") or {}
+        if lora.get("id") == catalog_id:
+            variants = (lora.get("download") or {}).get("variants") or []
+            return storyboard.variant_id_for(catalog_id, [str(variant.get("id")) for variant in variants])
+    return None
+
+
+async def _with_variant(route: str, body: dict[str, Any]) -> dict[str, Any]:
+    """An IC-LoRA recipe body with the catalog file to use, when the backend needs it.
+
+    The storyboard's recipes (ingredients and the effects) share their catalog entry's id.
+    """
+    prefix = "/api/generations/ic-lora-recipes/"
+    if route.startswith(prefix):
+        variant = await _variant_id(route[len(prefix):])
+        if variant:
+            body["params"]["variantId"] = variant
+    return body
+
+
 async def _queue(route: str, body: dict[str, Any], what: str, next_step: str) -> str:
-    generation = await client.request("POST", route, json_body=body)
+    generation = await client.request("POST", route, json_body=await _with_variant(route, body))
     return _render(
         {
             "generation_id": generation["id"],
@@ -616,17 +642,21 @@ async def ltx_storyboard_image(
     image_strength: Annotated[float, Field(ge=0.0, le=2.0)] = storyboard.DEFAULT_IMAGE_STRENGTH,
     seed: Seed = None,
     negative_prompt: NegativePrompt = None,
+    show_face: bool = True,
+    loras: list[StoryboardLora] | None = None,
 ) -> str:
     """Queue the image of one storyboard shot, with the same character, props or places in every shot.
 
     The Ingredients IC-LoRA reads photos of what the shot shows (a character from the front,
     three-quarter and profile works best) and makes one image of the scene. Approve it, then
     turn it into a clip with ltx_storyboard_clip. Make several shots with the same photos
-    and description to keep the character the same across the film.
+    and description to keep the character the same across the film. With no photo (an
+    establishing shot, a landscape), the image is plain text-to-image from shot and style.
 
     Args:
-        ingredient_image_paths: 1 to 10 absolute paths of the ingredients' photos. Too few
-            angles? ltx_storyboard_views makes more from one photo.
+        ingredient_image_paths: 0 to 10 absolute paths of the ingredients' photos. Too few
+            angles? ltx_storyboard_views makes more from one photo. None: text-to-image,
+            where only shot, style, aspect_ratio, resolution and seed count.
         shot: What the shot shows, e.g. "She stands on the balcony and looks out over Paris".
         ingredients_description: Who or what is in the photos, e.g. "Elise: a woman in her
             thirties with freckles and dark wavy hair. The red car: a 1960s convertible."
@@ -637,12 +667,21 @@ async def ltx_storyboard_image(
             LoRA must take over, raise it when the face drifts.
         seed: Fixed seed, to remake the same image.
         negative_prompt: What to avoid on top of the built-in list.
+        show_face: False for a shot where the face is hidden (seen from behind, in shadow):
+            the prompt then stops asking for a clearly visible face.
+        loras: The shot's LoRAs; those with on_image (at most 3) shape the image, and their
+            trigger words join the prompt. Give the same list to ltx_storyboard_clip.
 
     Returns:
         The generation id of the queued image.
     """
-    if not 1 <= len(ingredient_image_paths) <= storyboard.MAX_INGREDIENT_IMAGES:
-        return f"Give 1 to {storyboard.MAX_INGREDIENT_IMAGES} ingredient photos."
+    if len(ingredient_image_paths) > storyboard.MAX_INGREDIENT_IMAGES:
+        return f"Give at most {storyboard.MAX_INGREDIENT_IMAGES} ingredient photos."
+    if not ingredient_image_paths:
+        text_body = storyboard.text_image_body(
+            shot=shot, style=style, aspect_ratio=aspect_ratio, resolution=resolution, seed=seed
+        )
+        return await _queue("/api/generations/text-to-image", text_body, "shot image (text only)", _POLL)
     asset_ids = [await _asset_id(path) for path in ingredient_image_paths]
     body = storyboard.still_body(
         asset_ids,
@@ -654,6 +693,8 @@ async def ltx_storyboard_image(
         strength=image_strength,
         seed=seed,
         negative_prompt=negative_prompt,
+        show_face=show_face,
+        loras=loras or [],
     )
     return await _queue("/api/generations/ic-lora-recipes/ingredients", body, "shot image", _POLL)
 
@@ -741,10 +782,14 @@ async def ltx_storyboard_clip(
     model: Literal["ltx-2.5-fast", "ltx-2.3-fast"] = "ltx-2.5-fast",
     seed: Seed = None,
     negative_prompt: str = "",
+    loras: list[StoryboardLora] | None = None,
+    voice_path: str | None = None,
 ) -> str:
     """Queue the clip of a shot: it starts exactly on the shot's image.
 
     Give end_image_path (the next shot's image) for a seamless cut into the next shot.
+    With loras it runs them stacked (at most 4); with voice_path the lips follow the voice
+    and the clip lasts as long as it.
 
     Args:
         start_image_path: Absolute path of the shot's image (from ltx_storyboard_image).
@@ -759,15 +804,24 @@ async def ltx_storyboard_clip(
         model: The LTX model.
         seed: Fixed seed, to remake the same clip.
         negative_prompt: What to avoid.
+        loras: The shot's LoRAs (catalog or saved), the same list as for its image.
+        voice_path: Absolute path of a voice track (.wav, .mp3...). Takes no LoRA and no end
+            image; duration_seconds is then ignored.
 
     Returns:
         The generation id of the queued clip.
     """
+    if voice_path and (loras or end_image_path):
+        return "A clip with a voice takes no LoRA and no end image."
     start = await _asset_id(start_image_path)
     end = await _asset_id(end_image_path) if end_image_path else None
-    body = storyboard.image_to_video_body(
+    voice = await _asset_id(voice_path) if voice_path else None
+    route, body = storyboard.clip_request(
         start,
-        prompt=" ".join(part for part in (action.strip(), style.strip()) if part),
+        action=action,
+        style=style,
+        loras=loras or [],
+        voice_asset_id=voice,
         end_asset_id=end,
         duration=duration_seconds,
         resolution=resolution,
@@ -778,7 +832,7 @@ async def ltx_storyboard_clip(
         seed=seed,
         negative_prompt=negative_prompt.strip(),
     )
-    return await _queue("/api/generations/image-to-video", body, "shot clip", _POLL)
+    return await _queue(route, body, "shot clip", _POLL)
 
 
 @mcp.tool(name="ltx_storyboard_effect", title="Run a film effect on a clip", annotations=_WRITE)
@@ -854,6 +908,263 @@ async def ltx_storyboard_effect(
         negative_prompt=negative_prompt.strip(),
     )
     return await _queue(route, body, effect, _POLL)
+
+
+@mcp.tool(name="ltx_storyboard_load", title="Open a film's storyboard in LTX Desktop", annotations=_WRITE)
+async def ltx_storyboard_load(manifest_path: str) -> str:
+    """Send a film's storyboard to the app's Storyboard screen, from its manifest.
+
+    The manifest is the film's ingredients.json with a "shots" list (see the MCP README).
+    Every photo is added to the app; the storyboard is left in the app's inbox and the
+    Storyboard screen asks to open it the next time it is shown or the window gets focus.
+    From there, HDR and "Send to timeline" are done in the app.
+
+    Args:
+        manifest_path: Absolute path of the manifest (JSON).
+
+    Returns:
+        What was sent, and the shot lengths that were changed to ones the app allows
+        (3, 4, 5, 6, 8 or 10 seconds).
+    """
+    try:
+        manifest = project.load_manifest(manifest_path)
+    except project.ManifestError as exc:
+        return str(exc)
+    missing = project.missing_photos(manifest)
+    if missing:
+        return "These photos are missing:\n" + "\n".join(f"- {photo}" for photo in missing)
+    asset_ids = {photo: await _asset_id(str(photo)) for photo in project.all_photos(manifest)}
+    doc = project.storyboard_doc(manifest, asset_ids)
+    await client.request("PUT", "/api/storyboard/inbox", json_body={"title": manifest.title, "doc": doc})
+    lines = [
+        f"## Sent \"{manifest.title}\" to LTX Desktop",
+        f"- {len(manifest.shots)} shots, {len(manifest.ingredients)} ingredients, {len(asset_ids)} photos",
+        "- Open the Storyboard screen (or click the app window) and accept to replace the current one.",
+    ]
+    rounded = project.rounded_durations(manifest)
+    if rounded:
+        lines.append("- Lengths changed to ones the app allows:")
+        lines.extend(f"  - {line}" for line in rounded)
+    return "\n".join(lines)
+
+
+_BUSY = ("queued", "running", "cancelling")
+
+
+async def _refresh(job: dict[str, Any]) -> str:
+    """Bring one recorded run up to date from the queue; returns its status."""
+    if job.get("output"):
+        return "succeeded"
+    try:
+        generation = await client.request("GET", f"/api/generations/{job['generation_id']}")
+    except client.BackendError:
+        job["status"] = "missing"
+        return "missing"
+    status = str(generation.get("status"))
+    job["status"] = status
+    if status == "succeeded":
+        paths = [output.get("path") for output in generation.get("outputs") or [] if output.get("path")]
+        job["output"] = paths[0] if paths else None
+    elif status in ("failed", "cancelled"):
+        job["error"] = generation.get("error_message") or generation.get("error_code")
+    return status
+
+
+async def _blocked(job: dict[str, Any] | None, force: bool) -> str | None:
+    """Why a run must not start again (running or done), or None to start it."""
+    if job is None or force:
+        return None
+    status = await _refresh(job)
+    if status == "succeeded":
+        return "already done"
+    if status in _BUSY:
+        return f"still {status}"
+    return None
+
+
+async def _queue_job(route: str, body: dict[str, Any]) -> dict[str, Any]:
+    generation = await client.request("POST", route, json_body=await _with_variant(route, body))
+    return {"generation_id": generation["id"], "output": None}
+
+
+async def _run_image(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
+    reason = await _blocked(entry.get("image"), force)
+    if reason:
+        return reason
+    photos = project.shot_photos(manifest, shot)
+    if not photos:
+        body = storyboard.text_image_body(
+            shot=project.image_scene(shot),
+            style=manifest.style,
+            aspect_ratio=manifest.aspect_ratio,
+            resolution=manifest.resolution,
+            seed=None,
+        )
+        entry["image"] = await _queue_job("/api/generations/text-to-image", body)
+        return "image queued (text only, no ingredient photo)"
+    body = storyboard.still_body(
+        [await _asset_id(str(photo)) for photo in photos],
+        ingredients=project.sheet_description(manifest, shot),
+        shot=project.image_scene(shot),
+        style=manifest.style,
+        aspect_ratio=manifest.aspect_ratio,
+        resolution=manifest.resolution,
+        strength=storyboard.DEFAULT_IMAGE_STRENGTH,
+        seed=None,
+        negative_prompt=shot.negative_prompt,
+        show_face=shot.show_face,
+    )
+    entry["image"] = await _queue_job("/api/generations/ic-lora-recipes/ingredients", body)
+    return f"image queued ({len(photos)} photos)"
+
+
+async def _run_clip(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
+    approved = entry.get("approved_image")
+    if not approved:
+        return "skipped: no approved_image in the state file yet"
+    reason = await _blocked(entry.get("clip"), force)
+    if reason:
+        return reason
+    route, body = storyboard.clip_request(
+        await _asset_id(str(approved)),
+        action=shot.motion or shot.description,
+        style=manifest.style,
+        duration=shot.duration,
+        resolution=manifest.resolution,
+        aspect_ratio=manifest.aspect_ratio,
+        fps=24,
+        camera_motion=shot.camera_motion,
+        model=storyboard.STORYBOARD_MODEL,
+        seed=None,
+        negative_prompt=shot.negative_prompt,
+    )
+    entry["clip"] = await _queue_job(route, body)
+    return f"clip queued ({shot.duration} s)"
+
+
+async def _run_effect(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
+    """Queue the shot's next effect: each one runs on the previous one's result."""
+    if not shot.effects:
+        return "no effects in the manifest"
+    if force:
+        entry["effects"] = []
+    jobs: list[dict[str, Any]] = entry.setdefault("effects", [])
+    if jobs:
+        status = await _refresh(jobs[-1])
+        if status in _BUSY:
+            return f"effect {len(jobs)} ({jobs[-1]['effect']}) still {status}"
+        if status != "succeeded":
+            jobs.pop()
+    if len(jobs) >= len(shot.effects):
+        return "all effects done"
+    source = jobs[-1]["output"] if jobs else (entry.get("clip") or {}).get("output")
+    if not source:
+        if not jobs and entry.get("clip"):
+            await _refresh(entry["clip"])
+            source = entry["clip"].get("output")
+        if not source:
+            return "skipped: the clip is not done yet"
+    step = shot.effects[len(jobs)]
+    arguments = project.effect_arguments(step, manifest, shot)
+    if step["effect"] == "outpaint" and max(arguments["room"].values()) <= 0:
+        return "skipped: outpaint needs room on at least one side"
+    route, body = storyboard.effect_request(step["effect"], await _asset_id(str(source)), **arguments)
+    jobs.append({"effect": step["effect"], **await _queue_job(route, body)})
+    return f"effect {len(jobs)}/{len(shot.effects)} queued ({step['effect']})"
+
+
+_STEPS = {"images": _run_image, "clips": _run_clip, "effects": _run_effect}
+
+
+@mcp.tool(name="ltx_storyboard_run", title="Queue one step of a film's shots", annotations=_WRITE)
+async def ltx_storyboard_run(
+    manifest_path: str,
+    step: Literal["images", "clips", "effects"],
+    shots: str | None = None,
+    force: bool = False,
+) -> str:
+    """Queue one step for the film's shots, and remember each run in <name>.state.json.
+
+    - images: each shot's image, with its ingredients' photos (text only when it has none).
+    - clips: each shot's clip, from the image set as "approved_image" in the state file.
+    - effects: the next effect of each shot's "effects" list, on the previous result. Call
+      again after ltx_storyboard_collect to queue the following one.
+
+    A shot whose step is running or done is left alone, unless force is true.
+
+    Args:
+        manifest_path: Absolute path of the film's manifest.
+        step: Which step to queue.
+        shots: "02-05" (a range), "03", "02,07", or None for every shot.
+        force: Queue again even when running or done (effects start over from the first).
+
+    Returns:
+        One line per shot: queued, or why not. Then call ltx_storyboard_collect.
+    """
+    try:
+        manifest = project.load_manifest(manifest_path)
+        chosen = project.select_shots(manifest, shots)
+        state_file = project.state_path(manifest)
+        state = project.read_state(state_file)
+    except project.ManifestError as exc:
+        return str(exc)
+    run = _STEPS[step]
+    lines = [f"## {step} ({len(chosen)} shots)"]
+    for shot in chosen:
+        entry = state.setdefault(shot.id, {})
+        try:
+            outcome = await run(manifest, shot, entry, force)
+        except client.BackendError as exc:
+            outcome = f"refused: {exc}"
+        finally:
+            project.write_state(state_file, state)
+        lines.append(f"- {shot.id}: {outcome}")
+    lines.append(f"State: {state_file}")
+    return "\n".join(lines)
+
+
+@mcp.tool(name="ltx_storyboard_collect", title="Collect the results of a film's runs", annotations=_WRITE)
+async def ltx_storyboard_collect(manifest_path: str) -> str:
+    """Ask the queue about every run in the film's state file and write down the results.
+
+    Set a shot's "approved_image" in the state file (usually its image output) before
+    running the clips.
+
+    Args:
+        manifest_path: Absolute path of the film's manifest.
+
+    Returns:
+        Per shot: each run's status, its output path once done, or its error.
+    """
+    try:
+        manifest = project.load_manifest(manifest_path)
+        state_file = project.state_path(manifest)
+        state = project.read_state(state_file)
+    except project.ManifestError as exc:
+        return str(exc)
+    lines = ["## Storyboard runs"]
+    for shot in manifest.shots:
+        entry = state.get(shot.id)
+        if not entry:
+            continue
+        jobs = [("image", entry.get("image")), ("clip", entry.get("clip"))]
+        jobs += [(f"effect {index + 1} {job.get('effect')}", job) for index, job in enumerate(entry.get("effects") or [])]
+        parts = []
+        for name, job in jobs:
+            if not job:
+                continue
+            status = await _refresh(job)
+            detail = job.get("output") if status == "succeeded" else job.get("error")
+            parts.append(f"  - {name}: {status}" + (f" ({detail})" if detail else ""))
+        if entry.get("image", {}).get("output") and not entry.get("approved_image"):
+            parts.append("  - no approved_image yet")
+        lines.append(f"- {shot.id}")
+        lines.extend(parts)
+    project.write_state(state_file, state)
+    if len(lines) == 1:
+        return "Nothing has run yet: call ltx_storyboard_run first."
+    lines.append(f"State: {state_file}")
+    return "\n".join(lines)
 
 
 @mcp.tool(

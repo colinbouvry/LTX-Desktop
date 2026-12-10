@@ -33,6 +33,7 @@ from handlers import (
     TtsHandler,
     OutputsHandler,
     FeatureFlagsHandler,
+    StoryboardInboxHandler,
     RuntimePolicyHandler,
     SettingsHandler,
     TextHandler,
@@ -534,6 +535,7 @@ class AppHandler:
             config=config,
         )
         self.feature_flags = FeatureFlagsHandler(lock=self._lock, config=config)
+        self.storyboard_inbox = StoryboardInboxHandler(lock=self._lock, config=config)
 
         self.suggest_gap_prompt = SuggestGapPromptHandler(
             state=self.state,

@@ -154,6 +154,8 @@ const shotSchema = z.object({
   negativePrompt: z.string().default(""),
   imageStrength: z.number().default(STORYBOARD_DEFAULT_IMAGE_STRENGTH),
   imageSeed: z.number().int().nullable().default(null),
+  // Off for a shot where the face is hidden (seen from behind, in shadow).
+  showFace: z.boolean().default(true),
   loras: z.array(shotLoraSchema).default([]),
   clipModel: z.enum(STORYBOARD_CLIP_MODELS).default("ltx-2.5-fast"),
   fps: z.literal(STORYBOARD_FPS).default(24),
@@ -252,6 +254,7 @@ export type StoryboardShotPatch = Partial<
     | "negativePrompt"
     | "imageStrength"
     | "imageSeed"
+    | "showFace"
     | "loras"
     | "clipModel"
     | "fps"
@@ -285,6 +288,19 @@ export function parseStoryboardDoc(json: string | null): StoryboardDoc {
   } catch {
     return emptyStoryboard();
   }
+}
+
+/** A storyboard the MCP server left in the backend's inbox, with the name to ask about. */
+export type StoryboardInbox = { title: string; doc: StoryboardDoc };
+
+/** The inbox's storyboard, or null when it is missing, not a storyboard, or has no shot. */
+export function readStoryboardInbox(raw: unknown): StoryboardInbox | null {
+  if (raw == null || typeof raw !== "object") return null;
+  const { title, doc } = raw as { title?: unknown; doc?: unknown };
+  const parsed = docSchema.safeParse(doc);
+  if (!parsed.success || parsed.data.shots.length === 0) return null;
+  const name = typeof title === "string" && title.trim() ? title.trim() : "Untitled storyboard";
+  return { title: name, doc: parsed.data };
 }
 
 function mapShot(
@@ -737,7 +753,8 @@ export function stillPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
   const character = sheetDescription(doc, shot);
   const base = joinWords(shot.description, shot.imageDetails, doc.style);
   const scene = joinWords(base, loraTriggers(imageLoras(shot), base));
-  return `Reference sheet: ${character} Generated video: ${scene} The character's face is clearly visible.`;
+  const face = shot.showFace ? " The character's face is clearly visible." : "";
+  return `Reference sheet: ${character} Generated video: ${scene}${face}`;
 }
 
 /** The image-to-video prompt of a shot: one continuous take of what happens from the still on. */

@@ -678,6 +678,11 @@ export function ShotOptions({
               <SeedInput value={shot.imageSeed} onChange={(imageSeed) => onEdit({ imageSeed })} />
             </Labeled>
           </div>
+          <Checkbox
+            label="Show the face (untick for a shot from behind)"
+            checked={shot.showFace}
+            onChange={(showFace) => onEdit({ showFace })}
+          />
           <ImageAssetField
             field={{ id: `shot-${shot.id}-own-still`, label: "Or use my own image" }}
             value={ownStill ? { assetId: ownStill } : null}

@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 
 import {
   LEGACY_INGREDIENT_ID,
@@ -15,6 +17,7 @@ import {
   isVideoStale,
   moveShot,
   parseStoryboardDoc,
+  readStoryboardInbox,
   setEffects,
   setHdr,
   shotImages,
@@ -24,6 +27,7 @@ import {
   startStill,
   startTurnaround,
   startVideo,
+  stillPrompt,
   trackedGenerationIds,
   turnaroundTimes,
   turnaroundsToExtract,
@@ -34,6 +38,14 @@ import {
   type StoryboardShotLora,
 } from "./storyboardModel.ts";
 import { toClipRequest, toEffectRequest, toStillCreateBody } from "./storyboardRequests.ts";
+
+/** The manifest example the MCP tests turn into this doc (ltx_storyboard_load). */
+const manifestExample = JSON.parse(
+  readFileSync(
+    fileURLToPath(new URL("../../../../shared/fixtures/storyboard-manifest-example.json", import.meta.url)),
+    "utf8",
+  ),
+) as { doc: unknown };
 
 /** A board of shots that each have an approved, finished still and a finished clip from it. */
 function boardWithClips(ids: string[]): StoryboardDoc {
@@ -374,6 +386,33 @@ describe("storyboard model", () => {
       // Nothing written: the model continues the scene.
       assert.equal(widen.body.params.prompt, "");
     }
+  });
+
+  it("asks for a visible face unless the shot hides it", () => {
+    let doc = addShot(emptyStoryboard(), "a");
+    doc = { ...doc, style: "Grey dawn" };
+    doc = editShot(doc, "a", { description: "He walks away down the pier" });
+    assert.match(stillPrompt(doc, doc.shots[0]), /Grey dawn The character's face is clearly visible\.$/);
+    doc = editShot(doc, "a", { showFace: false });
+    assert.match(stillPrompt(doc, doc.shots[0]), /He walks away down the pier Grey dawn$/);
+  });
+
+  it("opens the storyboard an MCP manifest makes", () => {
+    const doc = parseStoryboardDoc(JSON.stringify(manifestExample.doc));
+    assert.deepEqual(
+      doc.shots.map((shot) => [shot.id, shot.duration, shot.ingredientIds, shot.showFace, shot.cameraMotion]),
+      [
+        ["02", 8, ["gardien"], true, "none"],
+        ["03", 5, ["gardien", "cave"], false, "dolly_in"],
+      ],
+    );
+    assert.deepEqual(
+      doc.ingredients.map((ingredient) => ingredient.images.length),
+      [2, 0],
+    );
+    const inbox = readStoryboardInbox({ title: "Le Gardien du Phare", doc: manifestExample.doc });
+    assert.equal(inbox?.title, "Le Gardien du Phare");
+    assert.equal(inbox?.doc.shots.length, 2);
   });
 
   it("opens effect steps saved before their words, timing, angle and room existed", () => {

@@ -14,17 +14,21 @@ you already downloaded — no cloud calls, no API key.
 | `ltx_list_models` | The exact resolution / fps / duration combinations the active model accepts. |
 | `ltx_list_loras` | LoRA adapters known to the backend. |
 | `ltx_backend_status` | Reachability, GPU, and runtime policy. Start here when something fails. |
-| `ltx_storyboard_image` | Queue the image of a storyboard shot from ingredient photos (Ingredients IC-LoRA). |
+| `ltx_storyboard_image` | Queue the image of a storyboard shot from ingredient photos (Ingredients IC-LoRA), or from text alone with no photo. Takes `show_face` and `loras`. |
 | `ltx_storyboard_views` | Queue a turnaround clip of a character from one photo. |
 | `ltx_storyboard_take_views` | Take three-quarter and profile views from that clip. |
-| `ltx_storyboard_clip` | Queue the clip of a shot from its image, with an optional end image. |
+| `ltx_storyboard_clip` | Queue the clip of a shot from its image, with an optional end image, `loras` or a `voice_path`. |
 | `ltx_storyboard_effect` | Queue one post-production step: extend, retake, camera angle, outpaint, clean plate, water, day to night, colorization, restore, deblur, decompression, refine details, 4K. |
+| `ltx_storyboard_load` | Send a film's storyboard (its manifest) to the app's Storyboard screen. |
+| `ltx_storyboard_run` | Queue one step (`images`, `clips`, `effects`) for a film's shots; runs are kept in `<name>.state.json`. |
+| `ltx_storyboard_collect` | Write each run's result (output path or error) into the state file. |
 | `ltx_queue_status` | Status, error, and output paths of queued generations. |
 | `ltx_queue_cancel` | Cancel a queued generation. |
 
 The storyboard tools use the app's generation queue: each returns a generation id at once,
-jobs run one after another, and `ltx_queue_status` reports them. See
-[docs/storyboard.md](../docs/storyboard.md).
+jobs run one after another, and `ltx_queue_status` reports them. A whole film runs from
+a manifest (the film's `ingredients.json` plus a `shots` list); its format, the state file
+and the step order are in [docs/storyboard.md](../docs/storyboard.md), section 7.
 
 `ltx_generate_video` never blocks. A render takes minutes (1080p/10s measured ~5 min on
 an RTX 5090), so the tool starts the work and returns; poll `ltx_generation_progress`

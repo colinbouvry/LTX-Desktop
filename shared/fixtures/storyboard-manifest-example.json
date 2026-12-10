@@ -1,0 +1,84 @@
+{
+  "about": "A minimal film manifest and the Storyboard doc ltx_storyboard_load sends for it, with the photos added as asset-1 and asset-2. The MCP tests check the doc is what the manifest makes; the app tests check the app opens it.",
+  "manifest": {
+    "film": "Le Gardien du Phare",
+    "style": "Cinematic, stormy Breton coast.",
+    "aspect_ratio": "16:9",
+    "resolution": "720p",
+    "ingredients": [
+      {
+        "id": "gardien",
+        "name": "Le gardien",
+        "description": "A weathered lighthouse keeper of about sixty.",
+        "photos": ["ingredients/gardien/face.png", "ingredients/gardien/profil.png"],
+        "shots": ["02", "03"]
+      },
+      {
+        "id": "cave",
+        "name": "La cave",
+        "description": "A low vaulted concrete shelter.",
+        "photos": [],
+        "shots": ["03"]
+      }
+    ],
+    "shots": [
+      { "id": "02", "description": "He looks out at the grey sea.", "duration": 7 },
+      {
+        "id": "03",
+        "description": "He climbs down the ladder into the cave.",
+        "image_details": "Seen from behind.",
+        "motion": "He climbs down slowly.",
+        "camera_motion": "dolly_in",
+        "show_face": false
+      }
+    ]
+  },
+  "doc": {
+    "version": 1,
+    "ingredients": [
+      {
+        "id": "gardien",
+        "name": "Le gardien",
+        "description": "A weathered lighthouse keeper of about sixty.",
+        "images": [{ "assetId": "asset-1" }, { "assetId": "asset-2" }]
+      },
+      { "id": "cave", "name": "La cave", "description": "A low vaulted concrete shelter.", "images": [] }
+    ],
+    "style": "Cinematic, stormy Breton coast.",
+    "aspectRatio": "16:9",
+    "resolution": "720p",
+    "projectId": null,
+    "shots": [
+      {
+        "id": "02",
+        "description": "He looks out at the grey sea.",
+        "duration": 8,
+        "ingredientIds": ["gardien"],
+        "imageDetails": "",
+        "motion": "",
+        "negativePrompt": "",
+        "cameraMotion": "none",
+        "showFace": true,
+        "still": null,
+        "approved": false,
+        "video": null,
+        "effects": []
+      },
+      {
+        "id": "03",
+        "description": "He climbs down the ladder into the cave.",
+        "duration": 5,
+        "ingredientIds": ["gardien", "cave"],
+        "imageDetails": "Seen from behind.",
+        "motion": "He climbs down slowly.",
+        "negativePrompt": "",
+        "cameraMotion": "dolly_in",
+        "showFace": false,
+        "still": null,
+        "approved": false,
+        "video": null,
+        "effects": []
+      }
+    ]
+  }
+}

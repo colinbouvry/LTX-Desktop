@@ -77,6 +77,7 @@ Si tu refais l'image d'un plan, sa validation est retirée et son ancien clip es
   - des détails pour l'image seulement (cadrage, pose) ;
   - **Likeness**, la ressemblance : 1,35 par défaut. Monte-la si le visage change, baisse-la si un style doit prendre le dessus ;
   - **Seed**, pour refaire exactement la même image ;
+  - **Show the face** : décoche-la pour un plan où le visage ne se voit pas (de dos, dans l'ombre). Sinon le prompt demande un visage bien visible et le personnage se retourne ;
   - **Or use my own image** : utiliser ta propre image à la place.
 - **Clip** :
   - ce qui bouge pendant le clip ;
@@ -149,12 +150,14 @@ Chaque plan peut avoir une **chaîne d'effets**. Ils s'appliquent l'un après l'
 
 Le serveur MCP de LTX Desktop (`mcp-server/`) permet à un assistant IA, comme Claude, de faire un storyboard. Il passe par la même file d'attente que l'app : chaque outil met un travail dans la file et rend tout de suite un **numéro de génération**. Le suivi se fait ensuite avec `ltx_queue_status`.
 
+### Plan par plan
+
 | Outil | Ce qu'il fait |
 | --- | --- |
-| `ltx_storyboard_image` | Fait l'image d'un plan à partir des photos des ingrédients (1 à 10), de leur description, du plan et du style. |
+| `ltx_storyboard_image` | Fait l'image d'un plan à partir des photos des ingrédients (0 à 10), de leur description, du plan et du style. Sans photo, c'est une image faite à partir du texte seul (plan + style), au format du film. `show_face=false` pour un plan où le visage ne se voit pas. `loras` : les LoRAs du plan (celles avec `on_image` touchent aussi l'image). |
 | `ltx_storyboard_views` | Fait la vidéo de rotation d'un personnage à partir d'une photo. |
 | `ltx_storyboard_take_views` | Prend les vues (3/4, profil) dans cette vidéo et rend les chemins des images. |
-| `ltx_storyboard_clip` | Fait le clip d'un plan à partir de son image, avec une image de fin facultative pour un raccord. |
+| `ltx_storyboard_clip` | Fait le clip d'un plan à partir de son image, avec une image de fin facultative pour un raccord. `loras` : jusqu'à 4 LoRAs cumulées. `voice_path` : une voix, les lèvres la suivent (sans LoRA ni image de fin). |
 | `ltx_storyboard_effect` | Applique un effet à un clip : extend, retake, camera-angle, outpaint, clean-plate, water, day-to-night, colorization, restore, deblur, decompression, refine-details, upscale-4k. |
 | `ltx_queue_status` | Donne l'état des générations et, une fois finies, le chemin des fichiers. Sans numéro, montre ce qui tourne et ce qui attend. |
 | `ltx_queue_cancel` | Annule une génération. |
@@ -165,6 +168,48 @@ Un enchaînement type :
 2. `ltx_storyboard_image` pour chaque plan, avec toutes les photos.
 3. `ltx_storyboard_clip` sur chaque image retenue.
 4. `ltx_storyboard_effect` autant de fois que voulu, chaque effet sur le résultat du précédent.
+
+### Tout un film, à partir d'un manifeste
+
+Le manifeste est le fichier `ingredients.json` du film, avec en plus une liste `shots` :
+
+```json
+{
+  "film": "Le Gardien du Phare",
+  "style": "Cinematic, stormy Breton coast, 1920s.",
+  "aspect_ratio": "16:9",
+  "resolution": "720p",
+  "ingredients": [
+    { "id": "gardien", "name": "Le gardien", "description": "A weathered lighthouse keeper...",
+      "photos": ["ingredients/gardien/01-visage-face.png"], "shots": ["03", "05"] }
+  ],
+  "shots": [
+    { "id": "03", "description": "He climbs the spiral stairs.", "duration": 5,
+      "image_details": "Seen from behind.", "motion": "He climbs slowly.",
+      "camera_motion": "none", "show_face": false,
+      "effects": [{ "effect": "upscale-4k" }] }
+  ]
+}
+```
+
+- Les photos sont données par rapport au dossier du manifeste.
+- Un plan prend les ingrédients dont la liste `shots` le cite. Il peut aussi donner sa propre liste `ingredients`.
+- Les durées possibles sont 3, 4, 5, 6, 8 et 10 secondes. Une autre durée est arrondie à la plus proche (7 s donne 8 s), et l'outil le signale.
+- Un effet prend les mêmes réglages que `ltx_storyboard_effect` : `text`, `seconds`, `start_seconds`, `azimuth`, `room_left`…
+
+| Outil | Ce qu'il fait |
+| --- | --- |
+| `ltx_storyboard_load` | Envoie le storyboard du film à l'app. À l'ouverture de l'écran Storyboard (ou quand la fenêtre revient au premier plan), l'app demande si elle doit remplacer le storyboard actuel. Ensuite, HDR et **Send to timeline** se font dans l'app. |
+| `ltx_storyboard_run` | Lance une étape pour les plans choisis (`"02-05"`, `"03"`, `"02,07"` ou tous) : `images`, `clips` ou `effects`. |
+| `ltx_storyboard_collect` | Demande à la file où en est chaque travail et note les fichiers obtenus. |
+
+Le suivi est écrit dans `<nom>.state.json`, à côté du manifeste. Pour chaque plan, il garde le numéro de génération de chaque travail et le fichier obtenu.
+
+- Un plan déjà en cours ou réussi n'est jamais relancé, sauf avec `force=true`.
+- Les clips partent de l'image notée `approved_image` dans ce fichier : écris-y le chemin de l'image choisie pour valider un plan.
+- Les effets passent un par un : chaque appel à `effects` lance l'effet suivant de chaque plan, sur le résultat du précédent.
+
+Exemple : `run images "02-05"`, puis `collect` ; noter `approved_image` ; `run clips "02-05"`, puis `collect` ; `run effects`, puis `collect`, à répéter tant qu'il reste des effets.
 
 Les fichiers sont donnés par leur chemin sur l'ordinateur ; le serveur MCP les ajoute lui-même aux assets de l'app. L'installation du serveur MCP est décrite dans [mcp-server/README.md](../mcp-server/README.md).
 
