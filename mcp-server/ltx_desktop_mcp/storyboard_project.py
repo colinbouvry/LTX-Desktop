@@ -17,7 +17,7 @@ The manifest is the film's ``ingredients.json`` with a ``shots`` list added::
         {"id": "03", "description": "He climbs the stairs", "duration": 5,
          "ingredients": ["gardien"], "image_details": "", "motion": "", "negative_prompt": "",
          "camera_motion": "none", "show_face": false, "clip_from_ingredients": false,
-         "clip_model": "ltx-2.5-pro",
+         "clip_model": "ltx-2.5-pro", "face_to_camera": false, "match_face": false,
          "effects": [{"effect": "upscale-4k"}]}
       ]
     }
@@ -96,6 +96,12 @@ class Shot:
     negative_prompt: str
     camera_motion: str
     show_face: bool
+    # The 4K remake of its approved image (step image4k) turns the person's face three-quarters
+    # toward the camera: a clip invents a face its first frame hides.
+    face_to_camera: bool
+    # The 4K remake gives the person the face of the ingredients' photos, pose and light kept:
+    # for an approved image whose face is someone else's.
+    match_face: bool
     # The clip is an Ingredients run (the photos and the image guide every frame), not image-to-video.
     clip_from_ingredients: bool
     # The shot's own resolution (the app's shot.resolution); None keeps the film's.
@@ -202,6 +208,14 @@ def _shot(raw: Any, index: int, ingredients: tuple[Ingredient, ...], listed: dic
     show_face = raw.get("show_face", True)
     if not isinstance(show_face, bool):
         raise ManifestError(f"{where}: 'show_face' must be true or false.")
+    face_to_camera = raw.get("face_to_camera", False)
+    if not isinstance(face_to_camera, bool):
+        raise ManifestError(f"{where}: 'face_to_camera' must be true or false.")
+    match_face = raw.get("match_face", False)
+    if not isinstance(match_face, bool):
+        raise ManifestError(f"{where}: 'match_face' must be true or false.")
+    if match_face and not any(item.photos for item in ingredients if item.id in ingredient_ids):
+        raise ManifestError(f"{where}: 'match_face' needs an ingredient with photos of the face.")
     clip_from_ingredients = raw.get("clip_from_ingredients", False)
     if not isinstance(clip_from_ingredients, bool):
         raise ManifestError(f"{where}: 'clip_from_ingredients' must be true or false.")
@@ -217,6 +231,8 @@ def _shot(raw: Any, index: int, ingredients: tuple[Ingredient, ...], listed: dic
         negative_prompt=_text(raw, "negative_prompt", where),
         camera_motion=_choice(raw, "camera_motion", CAMERA_MOTIONS, "none", where),
         show_face=show_face,
+        face_to_camera=face_to_camera,
+        match_face=match_face,
         clip_from_ingredients=clip_from_ingredients,
         resolution=None if raw.get("resolution") is None else _choice(raw, "resolution", RESOLUTIONS, "", where),
         clip_model=clip_model,
@@ -347,6 +363,24 @@ def shot_image_resolution(manifest: Manifest, shot: Shot) -> str:
     return image_resolution(shot_resolution(manifest, shot))
 
 
+def image_4k_variant(shot: Shot) -> str:
+    """How the 4K remake treats the face: "face_to_camera" (which also matches it), "match_face", or "plain"."""
+    if shot.face_to_camera:
+        return "face_to_camera"
+    return "match_face" if shot.match_face else "plain"
+
+
+def image_4k_current(shot: Shot, entry: Any) -> bool:
+    """The 4K image is of the approved image, made with the face option the shot asks for now."""
+    entry = entry if isinstance(entry, dict) else {}
+    done = entry.get("image_4k") or {}
+    return (
+        bool(done.get("output"))
+        and done.get("from") == str(entry.get("approved_image"))
+        and done.get("variant", "plain") == image_4k_variant(shot)
+    )
+
+
 def shot_image_engine(manifest: Manifest, shot: Shot) -> str:
     """What makes a shot's image: "ltx" or "nano-banana-4k"."""
     return shot.image_engine or manifest.image_engine
@@ -387,6 +421,8 @@ def run_paths(manifest: Manifest, state: dict[str, Any]) -> list[str]:
         if not isinstance(entry, dict):
             continue
         candidates = [_output(entry.get("image")), entry.get("approved_image"), _output(entry.get("clip"))]
+        if image_4k_current(shot, entry):
+            candidates.append(entry["image_4k"]["output"])
         candidates += [_output(job) for job in entry.get("effects") or []]
         for path in candidates:
             if path:
@@ -404,6 +440,9 @@ def run_output_assets(state: dict[str, Any]) -> dict[str, str]:
             output = _output(job)
             if output and job.get("asset_id"):
                 found[output] = str(job["asset_id"])
+        four_k = entry.get("image_4k")
+        if isinstance(four_k, dict) and four_k.get("output") and four_k.get("asset_id"):
+            found[str(four_k["output"])] = str(four_k["asset_id"])
     return found
 
 
@@ -432,8 +471,8 @@ def effect_step(step: dict[str, Any]) -> dict[str, Any]:
 def shot_runs(shot: Shot, entry: Any, run_assets: dict[str, str]) -> dict[str, Any]:
     """A shot's still, approval, clip and effect steps in the app's terms, from its state entry.
 
-    The still is the approved image when there is one, else the last image run (still
-    running or done). The clip only counts once an image is approved, and each effect run
+    The still is the approved image when there is one (its 4K remake while that is current),
+    else the last image run (still running or done). The clip only counts once an image is approved, and each effect run
     is kept while the chain holds: same effect at that place, made from the previous result.
     """
     entry = entry if isinstance(entry, dict) else {}
@@ -446,6 +485,8 @@ def shot_runs(shot: Shot, entry: Any, run_assets: dict[str, str]) -> dict[str, A
             "generationId": image.get("generation_id") if from_image else None,
             "assetId": run_assets[str(approved_path)],
         }
+        if image_4k_current(shot, entry):
+            still = {"generationId": None, "assetId": run_assets[str(entry["image_4k"]["output"])]}
     elif _usable(image):
         output = _output(image)
         still = {"generationId": image.get("generation_id"), "assetId": run_assets[output] if output else None}

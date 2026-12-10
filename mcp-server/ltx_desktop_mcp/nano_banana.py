@@ -80,6 +80,11 @@ def face_photos(manifest: project.Manifest, shot: project.Shot) -> list[Path]:
 
 
 def remaster_prompt(manifest: project.Manifest, shot: project.Shot) -> str:
+    variant = project.image_4k_variant(shot)
+    if variant == "face_to_camera":
+        return face_to_camera_prompt(manifest, shot)
+    if variant == "match_face":
+        return match_face_prompt(manifest, shot)
     scene = " ".join(part for part in (shot.description, shot.image_details) if part)
     return (
         "Remake the FIRST image as the same photograph at 4K resolution. It is a frame of a film: "
@@ -91,6 +96,50 @@ def remaster_prompt(manifest: project.Manifest, shot: project.Shot) -> str:
         "Only add real photographic detail: natural skin texture with pores and fine wrinkles, "
         "individual hairs, fabric fibres, sharp drops and edges, subtle 35mm film grain, as shot "
         "on ARRI Alexa 65. No text, no watermark, no border."
+    )
+
+
+def face_to_camera_prompt(manifest: project.Manifest, shot: project.Shot) -> str:
+    """The remake with one change: the face turned toward the camera, the rest kept."""
+    scene = " ".join(part for part in (shot.description, shot.image_details) if part)
+    faces = (
+        "The next images are reference photos of this person: the face must match them exactly "
+        f"(face shape, nose, eyes, hair, beard). {_who(manifest, shot)} "
+        if project.shot_photos(manifest, shot)
+        else ""
+    )
+    return (
+        "Remake the FIRST image as the same 4K film frame, with one change: the main person has "
+        "lifted their head and turned it three-quarters toward the camera, so their whole face is "
+        "clearly visible and lit by the light already in the scene, the eyes looking just past the "
+        "lens. Keep everything else exactly: the camera angle, framing and crop, the body's pose "
+        "and hands, everything they hold, their clothes, every object and its place, and the "
+        "lighting, colours and shadows. Do not brighten it, do not widen the shot. "
+        f"{faces}Scene: {scene} "
+        "Real photographic detail: natural skin texture with pores and fine wrinkles, individual "
+        "hairs, fabric fibres, subtle 35mm film grain, as shot on ARRI Alexa 65. No text, no "
+        "watermark, no border."
+    )
+
+
+def match_face_prompt(manifest: project.Manifest, shot: project.Shot) -> str:
+    """The remake with the face of the reference photos on the person, all the rest kept.
+
+    No scene text: told what the shot should hold, the model adds what the image lacks and
+    reframes it (a radio and lantern added, a close-up widened, on shots 16 and 18).
+    """
+    return (
+        "Remake the FIRST image as the same 4K film frame, with one change: the main person must "
+        "have the face of the man in the next images, the reference photos. Match them exactly: "
+        "the face shape, nose, eyes and their colour, eyebrows, hair, beard length and colour, and "
+        f"age. {_who(manifest, shot)} Keep everything else of the FIRST image exactly: the head's "
+        "angle and position, the expression and gaze, the body's pose and hands, everything they "
+        "hold, their clothes, the camera angle, framing and crop, every object and its place, and "
+        "the light falling on the face, the colours and shadows. Do not brighten it, do not widen "
+        "the shot, do not add or remove any object. "
+        "Real photographic detail: natural skin texture with pores and fine wrinkles, individual "
+        "hairs, fabric fibres, subtle 35mm film grain, as shot on ARRI Alexa 65. No text, no "
+        "watermark, no border."
     )
 
 
@@ -173,11 +222,13 @@ async def make_image(
     if approved is not None:
         references = [approved, *face_photos(manifest, shot)]
         prompt = remaster_prompt(manifest, shot)
-        name = f"{shot.id}_4k_from_{approved.stem[:8]}"
+        suffix = {"face_to_camera": "_face", "match_face": "_match"}.get(project.image_4k_variant(shot), "")
+        name = f"{shot.id}_4k{suffix}_from_{approved.stem[:8]}"
     else:
         references = list(project.shot_photos(manifest, shot))
         prompt = direct_prompt(manifest, shot)
-        name = f"{shot.id}_4k_{len(list(folder.glob(f'{shot.id}_4k_*.png'))) + 1:02d}"
+        made = [path for path in folder.glob(f"{shot.id}_4k_*.png") if not path.stem.endswith("_raw")]
+        name = f"{shot.id}_4k_{len(made) + 1:02d}"
     png = await generate(references, prompt, manifest.aspect_ratio)
     raw = folder / f"{name}_raw.png"
     raw.write_bytes(png)

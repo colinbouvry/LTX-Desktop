@@ -1086,18 +1086,29 @@ async def _run_image_4k(manifest: project.Manifest, shot: project.Shot, entry: d
     image = entry.get("image") or {}
     if image.get("engine") == project.NANO_ENGINE and image.get("output") == approved:
         return "skipped: the approved image is already a Nano Banana 4K image"
-    done = entry.get("image_4k") or {}
-    if done.get("from") == str(approved) and done.get("output") and not force:
-        return f"already done ({done['output']})"
+    if _image_4k_current(shot, entry) and not force:
+        return f"already done ({entry['image_4k']['output']})"
     path = await nano_banana.make_image(manifest, shot, approved=Path(str(approved)))
-    entry["image_4k"] = {"from": str(approved), "output": str(path), "asset_id": await _asset_id(str(path))}
-    return f"4K image made: {path}"
+    variant = project.image_4k_variant(shot)
+    entry["image_4k"] = {
+        "from": str(approved),
+        "output": str(path),
+        "asset_id": await _asset_id(str(path)),
+        "variant": variant,
+    }
+    return f"4K image made{_VARIANT_NOTES[variant]}: {path}"
 
 
-def _image_4k_asset(entry: dict[str, Any]) -> str | None:
-    """The 4K version of the approved image, while it is the one approved."""
+_VARIANT_NOTES = {"plain": "", "face_to_camera": " (face turned to the camera)", "match_face": " (face matched to the photos)"}
+
+
+_image_4k_current = project.image_4k_current
+
+
+def _image_4k_asset(shot: project.Shot, entry: dict[str, Any]) -> str | None:
+    """The 4K version of the approved image, while it is the one approved and made as asked."""
     done = entry.get("image_4k") or {}
-    if done.get("asset_id") and done.get("from") == str(entry.get("approved_image")):
+    if done.get("asset_id") and _image_4k_current(shot, entry):
         return str(done["asset_id"])
     return None
 
@@ -1118,7 +1129,7 @@ async def _run_clip(manifest: project.Manifest, shot: project.Shot, entry: dict[
     )
     if shot.clip_from_ingredients:
         return await _run_ingredients_clip(manifest, shot, entry, start)
-    four_k = _image_4k_asset(entry)
+    four_k = _image_4k_asset(shot, entry)
     route, body = storyboard.clip_request(
         four_k or start,
         action=shot.motion or shot.description,
@@ -1212,7 +1223,12 @@ async def ltx_storyboard_run(
       30 to 60 s each, four at a time): it is done when the call returns.
     - image4k: Nano Banana remakes each shot's approved image at 4K, same framing and light,
       with real photographic detail, into <name>.images/. The clips then start from it while
-      that image stays approved. Worth it for 1440p and 2160p clips.
+      that image stays approved. Worth it for 1440p and 2160p clips. A shot with
+      "face_to_camera": true gets one change: the person's face turned three-quarters toward
+      the camera, matching the ingredients' face photos. Use it when the face appears during
+      the clip but the image hides it: the clip would invent a face. "match_face": true keeps
+      the pose, expression and light but gives the person the photos' face: for an image whose
+      face is someone else's. The clip keeps the face of its first frame.
     - clips: each shot's clip, from the image set as "approved_image" in the state file.
     - effects: the next effect of each shot's "effects" list, on the previous result. Call
       again after ltx_storyboard_collect to queue the following one.
@@ -1348,8 +1364,13 @@ async def ltx_storyboard_collect(manifest_path: str) -> str:
             parts.append(f"  - {name}: {status}" + (f" ({detail})" if detail else ""))
         four_k = entry.get("image_4k") or {}
         if four_k.get("output"):
-            current = four_k.get("from") == str(entry.get("approved_image"))
-            parts.append(f"  - 4K image: {four_k['output']}" + ("" if current else " (from an image no longer approved)"))
+            if four_k.get("from") != str(entry.get("approved_image")):
+                note = " (from an image no longer approved)"
+            elif not _image_4k_current(shot, entry):
+                note = " (made before face_to_camera or match_face changed: run image4k again)"
+            else:
+                note = _VARIANT_NOTES[project.image_4k_variant(shot)]
+            parts.append(f"  - 4K image: {four_k['output']}{note}")
         if entry.get("image", {}).get("output") and not entry.get("approved_image"):
             parts.append("  - no approved_image yet")
         lines.append(f"- {shot.id}")
