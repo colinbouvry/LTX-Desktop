@@ -7,6 +7,7 @@ import threading
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 import pytest
 import torch
@@ -96,7 +97,14 @@ _LOCAL_CELL_ASPECTS = ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
 
 
 def _below_1440p(cells: dict[str, object]) -> dict[str, object]:
-    return {resolution: cell for resolution, cell in cells.items() if resolution not in ("1440p", "2160p")}
+    """The two-pass cells up to 1080p: without 1440p, 4K and 1088p (the 4K canvas's first pass)."""
+    return {resolution: cell for resolution, cell in cells.items() if resolution not in ("1088p", "1440p", "2160p")}
+
+
+def _assert_1088p_runs_like_1080p(cells: dict[str, Any]) -> None:
+    """1088p denoises 1920x1088 in one pass, as 1080p's second pass does: the same durations."""
+    assert cells["1088p"]["fps_to_durations"] == cells["1080p"]["fps_to_durations"]
+    assert "21:9" not in cells["1088p"]["aspect_ratios"]
 
 
 def _local_cell(fps_to_durations: dict[str, list[int]]) -> dict[str, object]:
@@ -3191,7 +3199,8 @@ class TestGenerateModelSpecs:
         assert data["downloaded_local_models"] == []
         local_t2v = data["local_models"][0]["spec"]["supported_resolutions_durations"]
         # 1440p and 2160p have no measured run on this machine, so Standard mode withholds them.
-        assert list(local_t2v.keys()) == ["270p", "360p", "540p", "720p", "1080p"]
+        # 1088p (the 4K first pass) denoises 1920x1088 in one pass, like 1080p's second pass.
+        assert list(local_t2v.keys()) == ["270p", "360p", "540p", "720p", "1080p", "1088p"]
         local_a2v = data["local_models"][0]["spec"]["a2v_supported_resolutions_durations"]
         assert list(local_a2v.keys()) == ["270p", "360p", "540p", "720p", "1080p"]
         for table in (local_t2v, local_a2v):
@@ -3203,6 +3212,8 @@ class TestGenerateModelSpecs:
             assert local_a2v["540p"]["fps_to_durations"][fps] == [5, 6, 8, 10, 20]
         assert local_t2v["720p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10, 20]
         assert local_t2v["1080p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert local_t2v["1088p"]["fps_to_durations"]["24"] == [2, 3, 4, 5, 6, 8, 10]
+        assert "21:9" not in local_t2v["1088p"]["aspect_ratios"]
         assert local_a2v["1080p"]["fps_to_durations"]["24"] == [5, 6, 8, 10]
         assert local_t2v["540p"]["aspect_ratios"] == ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
         assert local_a2v["540p"]["aspect_ratios"] == ["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
@@ -3311,6 +3322,7 @@ class TestGenerateModelSpecs:
 
         local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
 
+        _assert_1088p_runs_like_1080p(local_spec["supported_resolutions_durations"])
         assert _below_1440p(local_spec["supported_resolutions_durations"]) == {
             "270p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
             "360p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
@@ -3461,11 +3473,11 @@ class TestGenerateModelSpecs:
         assert local_spec["supported_resolutions_durations"] == {}
         assert local_spec["a2v_supported_resolutions_durations"] == {}
         dropped = local_spec["dropped_cells"]
-        # Static ceiling: 220 plain + 136 A2V cells (55/34 per fps x 24/25/48/50). Update with ceiling changes.
-        assert len(dropped) == 356
+        # Static ceiling: 252 plain + 136 A2V cells (63/34 per fps x 24/25/48/50). Update with ceiling changes.
+        assert len(dropped) == 388
         assert {cell["reason"] for cell in dropped} == {"unsupported"}
         assert sum(1 for cell in dropped if cell["audio"]) == 136
-        assert sum(1 for cell in dropped if not cell["audio"]) == 220
+        assert sum(1 for cell in dropped if not cell["audio"]) == 252
 
     def test_specs_api_models_carry_no_dropped_cells(self, client):
         data = client.get("/api/generate/models-specs").json()
@@ -3625,6 +3637,7 @@ class TestGenerateModelSpecs:
 
         local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
 
+        _assert_1088p_runs_like_1080p(local_spec["supported_resolutions_durations"])
         assert _below_1440p(local_spec["supported_resolutions_durations"]) == {
             "270p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
             "360p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10], "50": [2, 3, 4, 5, 6, 8, 10]}),
@@ -3667,6 +3680,7 @@ class TestGenerateModelSpecs:
 
         local_spec = client.get("/api/generate/models-specs").json()["local_models"][0]["spec"]
 
+        _assert_1088p_runs_like_1080p(local_spec["supported_resolutions_durations"])
         assert _below_1440p(local_spec["supported_resolutions_durations"]) == {
             "270p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),
             "360p": _local_cell({"24": [2, 3, 4, 5, 6, 8, 10, 20], "25": [2, 3, 4, 5, 6, 8, 10, 20], "48": [2, 3, 4, 5, 6, 8, 10, 20], "50": [2, 3, 4, 5, 6, 8, 10, 20]}),

@@ -93,6 +93,7 @@
 }
 
 .mediaSlot {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -105,10 +106,49 @@
     width: 100%;
     height: 100%;
   }
+
+  // The clip's "show large" button sits over the player's top right corner.
+  > .enlargeButton {
+    position: absolute;
+    top: var(--spacing-xs);
+    right: var(--spacing-xs);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: var(--radius-sm);
+    color: #fff;
+    background: rgb(0 0 0 / 55%);
+    cursor: pointer;
+
+    &:hover,
+    &:focus-visible {
+      background: rgb(0 0 0 / 80%);
+    }
+  }
 }
 
 .mediaFill {
+  width: 100%;
+  height: 100%;
   object-fit: contain;
+}
+
+// The image opens large on a click.
+.mediaButton {
+  display: block;
+  padding: 0;
+  border: none;
+  background: none;
+  cursor: zoom-in;
+
+  &:focus-visible {
+    outline: 2px solid var(--semantic-border-focus);
+    outline-offset: -2px;
+  }
 }
 
 .mediaPlaceholder {

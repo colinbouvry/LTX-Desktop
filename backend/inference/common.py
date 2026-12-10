@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import os
+
 from collections.abc import Iterator, Sequence
 import logging
 from typing import TYPE_CHECKING, TypeAlias
@@ -348,6 +350,22 @@ def offload_mode_for_prefetch_count(
     return OffloadMode.CPU
 
 
+# The quality of every generated clip's H.264 file. The pipeline's own default (CRF 19,
+# veryfast) starves a 4K clip: about 13 Mbit/s, which smears night rain and bands dark skies.
+# CRF 12 with the slow preset keeps what the model made; the encode runs alongside the decode.
+OUTPUT_CRF = 12
+OUTPUT_PRESET = "slow"
+
+
+def output_encoding() -> tuple[int, str]:
+    """The CRF and x264 preset of generated clips (LTX_OUTPUT_CRF and LTX_OUTPUT_PRESET override)."""
+    try:
+        crf = int(os.environ.get("LTX_OUTPUT_CRF", OUTPUT_CRF))
+    except ValueError:
+        crf = OUTPUT_CRF
+    return crf, os.environ.get("LTX_OUTPUT_PRESET", "").strip() or OUTPUT_PRESET
+
+
 def encode_segments_output(
     segments: Iterator[PlaybackSegment],
     fps: int,
@@ -356,9 +374,12 @@ def encode_segments_output(
 ) -> None:
     from ltx_pipelines.utils.media_io import encode_media_segments
 
+    crf, preset = output_encoding()
     encode_media_segments(
         segments,
         fps=fps,
         output_path=output_path,
         video_chunks_number=video_chunks_number_value,
+        crf=crf,
+        preset=preset,
     )

@@ -8,18 +8,24 @@ import {
   addIngredient,
   addShot,
   addTurnaroundViews,
+  audioClipResolution,
+  clipFrames,
   editEffectStep,
   editIngredient,
   editShot,
   effectsReadyToRun,
   emptyStoryboard,
   finishJob,
+  imageResolution,
   isVideoStale,
+  mergeStoryboardRuns,
   moveShot,
   parseStoryboardDoc,
   readStoryboardInbox,
   setEffects,
+  setFinished,
   setHdr,
+  shotsNeedingFinish,
   shotImages,
   shotsNeedingStill,
   shotsReadyForVideo,
@@ -216,11 +222,33 @@ describe("storyboard model", () => {
     doc = finishJob(doc, "fx-gen-1", "fx-1");
     assert.deepEqual(timelineClips(doc).map((clip) => clip.assetId), ["fx-1"]);
     doc = setHdr(doc, "a", "fx-1", "hdr-1");
-    assert.deepEqual(timelineClips(doc).map((clip) => [clip.assetId, clip.hdr]), [["hdr-1", true]]);
+    assert.deepEqual(timelineClips(doc).map((clip) => [clip.assetId, clip.ownAsset]), [["hdr-1", true]]);
     // A newer final clip makes the HDR version out of date.
     doc = startEffect(doc, "a", 0, "fx-gen-2", "video-a");
     doc = finishJob(doc, "fx-gen-2", "fx-2");
-    assert.deepEqual(timelineClips(doc).map((clip) => [clip.assetId, clip.hdr]), [["fx-2", false]]);
+    assert.deepEqual(timelineClips(doc).map((clip) => [clip.assetId, clip.ownAsset]), [["fx-2", false]]);
+  });
+
+  it("prefers the finished version, and finishes again after a new clip", () => {
+    let doc = boardWithClips(["a", "b"]);
+    assert.deepEqual(shotsNeedingFinish(doc).map((shot) => shot.id), ["a", "b"]);
+    doc = setHdr(doc, "a", "video-a", "hdr-a");
+    doc = setFinished(doc, "a", "video-a", "finished-a");
+    assert.deepEqual(shotsNeedingFinish(doc).map((shot) => shot.id), ["b"]);
+    assert.deepEqual(
+      timelineClips(doc).map((clip) => [clip.assetId, clip.ownAsset]),
+      [["finished-a", true], ["video-b", false]],
+    );
+    doc = startVideo(doc, "a", "video-gen-a2");
+    doc = finishJob(doc, "video-gen-a2", "video-a2");
+    assert.deepEqual(shotsNeedingFinish(doc).map((shot) => shot.id), ["a", "b"]);
+    assert.equal(timelineClips(doc)[0]?.assetId, "video-a2");
+  });
+
+  it("reads an older saved storyboard with the default finish settings", () => {
+    const { finish: _finish, ...older } = emptyStoryboard();
+    const doc = parseStoryboardDoc(JSON.stringify(older));
+    assert.deepEqual(doc.finish, { interpolate: true, upscale: 2, hdr10: true, model: "realesrgan-x4plus", grain: 0 });
   });
 
   it("marks a clip that ends on the next shot out of date when that shot's image changes", () => {
@@ -263,6 +291,30 @@ describe("storyboard model", () => {
     assert.equal(voiced.kind, "audio-to-video");
     assert.deepEqual(voiced.body.inputs, { audio: { assetId: "speech" }, startFrame: { assetId: "still-a" } });
   });
+  it("makes a clip from the ingredients: their photos and the still guide it, ten panels at most", () => {
+    let doc = boardWithClips(["a", "b"]);
+    doc = editShot(doc, "a", { clipFromIngredients: true, endOnNextShot: true, duration: 5 });
+    assert.throws(() => toClipRequest(doc, doc.shots[0]), /needs the shot's photos/);
+
+    doc = addIngredient(doc, "elise");
+    const photos = Array.from({ length: 12 }, (_, index) => ({ assetId: `photo-${index}` }));
+    doc = editIngredient(doc, "elise", { images: photos });
+    const request = toClipRequest(doc, doc.shots[0], "variant-1");
+    assert.equal(request.kind, "ingredients");
+    if (request.kind !== "ingredients") return;
+    const panels = request.body.inputs.images.map(({ assetId }) => assetId);
+    assert.equal(panels.length, 10);
+    assert.equal(panels.at(-1), "still-a");
+    assert.equal(request.body.params.output, "video");
+    assert.equal(request.body.params.duration, 5);
+    assert.equal(request.body.params.variantId, "variant-1");
+    // An Ingredients clip does not end on the next shot's image.
+    assert.equal(clipFrames(doc, doc.shots[0]).end, null);
+
+    doc = editShot(doc, "a", { voice: { assetId: "speech" } });
+    assert.equal(toClipRequest(doc, doc.shots[0]).kind, "audio-to-video");
+  });
+
   it("takes the views along the turnaround clip, the last one on its final frame", () => {
     assert.deepEqual(turnaroundTimes(3, 5), [1.67, 3.33, null]);
     assert.deepEqual(turnaroundTimes(1, 5), [null]);
@@ -415,6 +467,47 @@ describe("storyboard model", () => {
     assert.equal(inbox?.doc.shots.length, 2);
   });
 
+  it("brings an MCP update's runs into the open shots and keeps their words", () => {
+    const open = parseStoryboardDoc(JSON.stringify(manifestExample.doc));
+    const edited = { ...open, shots: open.shots.map((shot) => ({ ...shot, description: `${shot.id}: my words` })) };
+    const update = parseStoryboardDoc(JSON.stringify(manifestExample.doc_with_runs));
+    const inbox = readStoryboardInbox({ title: "Le Gardien du Phare", doc: manifestExample.doc_with_runs, mode: "update" });
+    assert.equal(inbox?.mode, "update");
+
+    const { doc, changed } = mergeStoryboardRuns(edited, update);
+
+    assert.equal(changed, 2);
+    assert.deepEqual(
+      doc.shots.map((shot) => shot.description),
+      ["02: my words", "03: my words"],
+    );
+    assert.deepEqual(doc.shots[0].still, update.shots[0].still);
+    assert.equal(doc.shots[1].approved, true);
+    assert.deepEqual(doc.shots[1].video, update.shots[1].video);
+    assert.equal(doc.shots[1].effects[0].job?.generationId, "gen-retake-03");
+    // Nothing new: the same doc comes back.
+    assert.equal(mergeStoryboardRuns(doc, update).changed, 0);
+    assert.equal(readStoryboardInbox({ doc: manifestExample.doc })?.mode, "replace");
+  });
+
+  it("opens the images, clip and effect runs an MCP storyboard brings", () => {
+    const doc = parseStoryboardDoc(JSON.stringify(manifestExample.doc_with_runs));
+    const [first, second] = doc.shots;
+    assert.deepEqual(first.still, { generationId: "gen-image-02", assetId: "asset-3" });
+    assert.equal(first.approved, false);
+    assert.equal(second.approved, true);
+    assert.deepEqual([first.resolution, second.resolution], [null, "1080p"]);
+    // The clip starts on the approved still, so it is not out of date.
+    assert.equal(second.video?.fromStillAssetId, second.still?.assetId);
+    assert.deepEqual(
+      second.effects.map((step) => [step.effectId, step.seconds, step.start, step.job?.fromAssetId ?? null]),
+      [
+        ["retake", 3, 1, "asset-5"],
+        ["upscale-4k", 4, 0, null],
+      ],
+    );
+  });
+
   it("opens effect steps saved before their words, timing, angle and room existed", () => {
     const doc = setEffects(boardWithClips(["a"]), "a", ["deblur"]);
     const saved = JSON.parse(JSON.stringify(doc)) as { shots: { effects: Record<string, unknown>[] }[] };
@@ -424,5 +517,13 @@ describe("storyboard model", () => {
     assert.equal(step.text, "");
     assert.deepEqual(step.angle, { azimuth: "to the right", elevation: "same height", distance: "same distance" });
     assert.deepEqual(step.room, { left: 0.15, right: 0.15, top: 0, bottom: 0 });
+  });
+
+  it("makes the 1088p image at 1080p, and its audio-to-video clip at 1080p", () => {
+    assert.equal(imageResolution("1088p"), "1080p");
+    assert.equal(imageResolution("2160p"), "1080p");
+    assert.equal(imageResolution("720p"), "720p");
+    assert.equal(audioClipResolution("1088p"), "1080p");
+    assert.equal(audioClipResolution("2160p"), "2160p");
   });
 });

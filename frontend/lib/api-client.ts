@@ -520,6 +520,7 @@ export function createApiClient(fetchImpl: BackendFetch) {
     cancelGeneration: makeEndpointClient(fetchImpl, '/api/generate/cancel', 'post'),
 
     convertToHdr: makeEndpointClient(fetchImpl, '/api/hdr/convert', 'post'),
+    finishStoryboardClip: makeEndpointClient(fetchImpl, '/api/storyboard/finish', 'post'),
 
     getSpeechVoices: makeEndpointClient(fetchImpl, '/api/speech/voices', 'get'),
 

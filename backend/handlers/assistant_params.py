@@ -27,7 +27,7 @@ CONTEXT_MODE_DESCRIPTION = (
 # list_video_models still decides which combinations a model supports.
 # Keep in step with the local spec tables; test_assistant_video_schema_offers_exactly_the_local_spec_values
 # fails when they differ.
-LocalVideoResolution: TypeAlias = Literal["270p", "360p", "540p", "720p", "1080p", "1440p", "2160p"]
+LocalVideoResolution: TypeAlias = Literal["270p", "360p", "540p", "720p", "1080p", "1088p", "1440p", "2160p"]
 LocalVideoDuration: TypeAlias = Literal[2, 3, 4, 5, 6, 8, 10, 20]
 
 

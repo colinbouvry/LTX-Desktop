@@ -191,13 +191,13 @@ class LTXQualityVideoPipeline:
         # NAG is how the distilled model gets a negative prompt without CFG. This sampler
         # runs real CFG and takes the negative prompt directly, so NAG has no place here.
         del nag
-        # Both are distilled-pipeline mechanics: 270p/360p return the first pass of a
+        # Both are distilled-pipeline mechanics: 270p/360p/1088p return the first pass of a
         # parent canvas, and 1440p/4K run in overlapping windows. Neither exists on the
         # two-stage sampler, and running the request without them would deliver a
         # different frame size or a whole-clip pass the budget never priced.
         if skip_stage_2:
             raise ValueError(
-                "270p and 360p are distilled-only. Pick 540p or above for the non-distilled model."
+                "270p, 360p and 1088p are distilled-only. Pick 540p, 720p or 1080p for the non-distilled model."
             )
         if chunk_pixel_frames is not None:
             raise ValueError(

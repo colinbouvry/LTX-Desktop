@@ -9,14 +9,44 @@ import { z } from "zod";
  */
 
 export const STORYBOARD_ASPECT_RATIOS = ["16:9", "9:16", "1:1", "4:3", "3:2", "4:5", "21:9"] as const;
-export const STORYBOARD_RESOLUTIONS = ["540p", "720p", "1080p"] as const;
+// 1440p and 2160p are for clips: their first pass runs at half the size (1920x1088 for 2160p),
+// so they hold real detail where 1080p holds a 544p pass. 1088p is that 4K first pass on its own:
+// the same detail without the slow second pass, to upscale afterwards. Images and IC-LoRA effects
+// stay at 1080p.
+export const STORYBOARD_RESOLUTIONS = ["540p", "720p", "1080p", "1088p", "1440p", "2160p"] as const;
 export const STORYBOARD_SHOT_DURATIONS = [3, 4, 5, 6, 8, 10] as const;
 
 export type StoryboardAspectRatio = (typeof STORYBOARD_ASPECT_RATIOS)[number];
 export type StoryboardResolution = (typeof STORYBOARD_RESOLUTIONS)[number];
+export const STORYBOARD_RESOLUTION_LABELS: Record<StoryboardResolution, string> = {
+  "540p": "540p",
+  "720p": "720p",
+  "1080p": "1080p",
+  "1088p": "1088p (4K first pass; Fast only, to upscale)",
+  "1440p": "1440p (clip; image 1080p)",
+  "2160p": "4K (clip; image 1080p, about 3x slower)",
+};
+export type StoryboardImageResolution = "540p" | "720p" | "1080p";
+
+/** The resolution an image or IC-LoRA run of a clip at ``resolution`` uses: at most 1080p. */
+export function imageResolution(resolution: StoryboardResolution): StoryboardImageResolution {
+  return resolution === "1088p" || resolution === "1440p" || resolution === "2160p" ? "1080p" : resolution;
+}
+/** Audio to video has no first-pass-only 1088p: it runs the same 1920x1088 frame at 1080p. */
+export function audioClipResolution(
+  resolution: StoryboardResolution,
+): Exclude<StoryboardResolution, "1088p"> {
+  return resolution === "1088p" ? "1080p" : resolution;
+}
 export type StoryboardShotDuration = (typeof STORYBOARD_SHOT_DURATIONS)[number];
 
-export const STORYBOARD_CLIP_MODELS = ["ltx-2.5-fast", "ltx-2.3-fast"] as const;
+export const STORYBOARD_CLIP_MODELS = ["ltx-2.5-fast", "ltx-2.3-fast", "ltx-2.5-pro"] as const;
+/** How each clip model is named in the shot options. */
+export const STORYBOARD_CLIP_MODEL_LABELS: Record<(typeof STORYBOARD_CLIP_MODELS)[number], string> = {
+  "ltx-2.5-fast": "LTX 2.5 Fast",
+  "ltx-2.3-fast": "LTX 2.3 Fast",
+  "ltx-2.5-pro": "LTX 2.5 Pro (sharper, much slower)",
+};
 export const STORYBOARD_FPS = [24, 25, 48, 50] as const;
 export const STORYBOARD_CAMERA_MOTIONS = [
   "none",
@@ -165,11 +195,16 @@ const shotSchema = z.object({
   clipSeed: z.number().int().nullable().default(null),
   // The clip ends on the next shot's image, for a seamless cut.
   endOnNextShot: z.boolean().default(false),
+  // The clip is an Ingredients run: the photos (and the still) guide every frame, so a face or a
+  // place the camera reveals keeps its likeness. The model frames the shot itself from the words.
+  clipFromIngredients: z.boolean().default(false),
   // A voice track: the clip is made from it, with the lips following.
   voice: assetRefSchema.nullable().default(null),
   effects: z.array(effectStepSchema).default([]),
   // The HDR version of the final clip, and the clip it was made from (a new one makes it stale).
   hdr: z.object({ fromAssetId: z.string(), assetId: z.string() }).nullable().default(null),
+  // The finished version (RIFE, Real-ESRGAN, HDR10) of the final clip, and the clip it came from.
+  finished: z.object({ fromAssetId: z.string(), assetId: z.string() }).nullable().default(null),
 });
 
 /** A shot saved before ingredients were per shot: "use the storyboard's photos" off means none. */
@@ -222,6 +257,31 @@ function migrateDoc(raw: unknown): unknown {
   };
 }
 
+export const STORYBOARD_FINISH_MODELS = ["realesrgan-x4plus", "realesr-animevideov3"] as const;
+
+/** How "Finish clips" works on each final clip, on this computer. */
+const finishSettingsSchema = z.object({
+  // Twice the frame rate (RIFE).
+  interpolate: z.boolean().default(true),
+  // 2 doubles the size (Real-ESRGAN), 1 keeps it.
+  upscale: z.union([z.literal(1), z.literal(2)]).default(2),
+  // An HEVC 10-bit file tagged HDR10.
+  hdr10: z.boolean().default(true),
+  // The photo model keeps skin and fabric; the anime one is much faster and smoother.
+  model: z.enum(STORYBOARD_FINISH_MODELS).default("realesrgan-x4plus"),
+  // Film grain on the brightness, new every frame: 0 for none, 6 for a subtle 35 mm grain.
+  grain: z.number().int().min(0).max(20).default(0),
+});
+
+export type StoryboardFinishSettings = z.infer<typeof finishSettingsSchema>;
+export const DEFAULT_FINISH_SETTINGS: StoryboardFinishSettings = {
+  interpolate: true,
+  upscale: 2,
+  hdr10: true,
+  model: "realesrgan-x4plus",
+  grain: 0,
+};
+
 const docObjectSchema = z.object({
   version: z.literal(1),
   ingredients: z.array(ingredientSchema),
@@ -231,6 +291,7 @@ const docObjectSchema = z.object({
   shots: z.array(migratedShotSchema),
   // The project the last "Send to timeline" went to.
   projectId: z.string().nullable(),
+  finish: finishSettingsSchema.default(DEFAULT_FINISH_SETTINGS),
 });
 
 const docSchema = z.preprocess(migrateDoc, docObjectSchema);
@@ -262,6 +323,7 @@ export type StoryboardShotPatch = Partial<
     | "resolution"
     | "clipSeed"
     | "endOnNextShot"
+    | "clipFromIngredients"
     | "voice"
   >
 >;
@@ -276,6 +338,7 @@ export function emptyStoryboard(): StoryboardDoc {
     resolution: "720p",
     shots: [],
     projectId: null,
+    finish: DEFAULT_FINISH_SETTINGS,
   };
 }
 
@@ -291,16 +354,52 @@ export function parseStoryboardDoc(json: string | null): StoryboardDoc {
 }
 
 /** A storyboard the MCP server left in the backend's inbox, with the name to ask about. */
-export type StoryboardInbox = { title: string; doc: StoryboardDoc };
+/**
+ * A storyboard the MCP server sent. "replace" opens it in place of the current one (after
+ * asking); "update" only brings its runs into the open storyboard (mergeStoryboardRuns).
+ */
+export type StoryboardInbox = { title: string; doc: StoryboardDoc; mode: "replace" | "update" };
 
 /** The inbox's storyboard, or null when it is missing, not a storyboard, or has no shot. */
 export function readStoryboardInbox(raw: unknown): StoryboardInbox | null {
   if (raw == null || typeof raw !== "object") return null;
-  const { title, doc } = raw as { title?: unknown; doc?: unknown };
+  const { title, doc, mode } = raw as { title?: unknown; doc?: unknown; mode?: unknown };
   const parsed = docSchema.safeParse(doc);
   if (!parsed.success || parsed.data.shots.length === 0) return null;
   const name = typeof title === "string" && title.trim() ? title.trim() : "Untitled storyboard";
-  return { title: name, doc: parsed.data };
+  return { title: name, doc: parsed.data, mode: mode === "update" ? "update" : "replace" };
+}
+
+/**
+ * Brings the runs of a storyboard the MCP server sent into the open one, shot by shot (same
+ * id): its image, approval, clip, effect runs and resolution. The words and settings of the
+ * open storyboard stay; its shots the update does not name, and the update's other shots,
+ * are left alone. What the update made wins: it was sent on purpose, after the open one.
+ */
+export function mergeStoryboardRuns(
+  doc: StoryboardDoc,
+  update: StoryboardDoc,
+): { doc: StoryboardDoc; changed: number } {
+  const incoming = new Map(update.shots.map((shot) => [shot.id, shot]));
+  let changed = 0;
+  const shots = doc.shots.map((shot) => {
+    const sent = incoming.get(shot.id);
+    if (!sent) return shot;
+    const next = { ...shot };
+    if (sent.still != null) {
+      next.still = sent.still;
+      next.approved = sent.approved;
+    } else if (sent.approved) {
+      next.approved = true;
+    }
+    if (sent.video != null) next.video = sent.video;
+    if (sent.effects.some((step) => step.job != null)) next.effects = sent.effects;
+    if (sent.resolution != null) next.resolution = sent.resolution;
+    if (JSON.stringify(next) === JSON.stringify(shot)) return shot;
+    changed += 1;
+    return next;
+  });
+  return { doc: changed > 0 ? { ...doc, shots } : doc, changed };
 }
 
 function mapShot(
@@ -336,6 +435,7 @@ export function duplicateShot(doc: StoryboardDoc, shotId: string, newShotId: str
     video: null,
     effects: source.effects.map((step) => ({ ...step, job: null })),
     hdr: null,
+    finished: null,
   };
   return { ...doc, shots: [...doc.shots.slice(0, index + 1), copy, ...doc.shots.slice(index + 1)] };
 }
@@ -389,7 +489,10 @@ export function clipFrames(
   const next = index >= 0 ? doc.shots[index + 1] : undefined;
   return {
     start: shot.still?.assetId ?? null,
-    end: shot.endOnNextShot && shot.voice == null ? (next?.still?.assetId ?? null) : null,
+    end:
+      shot.endOnNextShot && shot.voice == null && !shot.clipFromIngredients
+        ? (next?.still?.assetId ?? null)
+        : null,
   };
 }
 
@@ -622,18 +725,43 @@ export function setHdr(doc: StoryboardDoc, shotId: string, fromAssetId: string, 
   return mapShot(doc, shotId, (shot) => ({ ...shot, hdr: { fromAssetId, assetId } }));
 }
 
+/** The finished version of the shot's current final clip, when it was made from that clip. */
+export function finishedClip(doc: StoryboardDoc, shot: StoryboardShot): string | null {
+  const clip = finalClip(doc, shot);
+  return clip != null && shot.finished != null && shot.finished.fromAssetId === clip.assetId
+    ? shot.finished.assetId
+    : null;
+}
+
+/** Shots with a final clip and no current finished version: what "Finish clips" processes. */
+export function shotsNeedingFinish(doc: StoryboardDoc): StoryboardShot[] {
+  return doc.shots.filter((shot) => finalClip(doc, shot) != null && finishedClip(doc, shot) == null);
+}
+
+export function setFinished(
+  doc: StoryboardDoc,
+  shotId: string,
+  fromAssetId: string,
+  assetId: string,
+): StoryboardDoc {
+  return mapShot(doc, shotId, (shot) => ({ ...shot, finished: { fromAssetId, assetId } }));
+}
+
 /**
- * The clips to put on the timeline, in shot order: each shot's finished, current final clip,
- * or its HDR version when there is a current one.
+ * The clips to put on the timeline, in shot order: each shot's current final clip, or the
+ * version made from it, the finished one first, then the HDR one. ``ownAsset`` marks those
+ * versions: an asset of their own, not the output of a queued run.
  */
 export function timelineClips(
   doc: StoryboardDoc,
-): { shotId: string; generationId: string; assetId: string; hdr: boolean }[] {
+): { shotId: string; generationId: string; assetId: string; ownAsset: boolean }[] {
   return doc.shots.flatMap((shot) => {
     const clip = finalClip(doc, shot);
     if (!clip) return [];
-    const hdr = hdrClip(doc, shot);
-    return [{ shotId: shot.id, generationId: clip.generationId, assetId: hdr ?? clip.assetId, hdr: hdr != null }];
+    const version = finishedClip(doc, shot) ?? hdrClip(doc, shot);
+    return [
+      { shotId: shot.id, generationId: clip.generationId, assetId: version ?? clip.assetId, ownAsset: version != null },
+    ];
   });
 }
 
@@ -755,6 +883,26 @@ export function stillPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
   const scene = joinWords(base, loraTriggers(imageLoras(shot), base));
   const face = shot.showFace ? " The character's face is clearly visible." : "";
   return `Reference sheet: ${character} Generated video: ${scene}${face}`;
+}
+
+/**
+ * The Ingredients clip prompt: the sheet, then the whole shot (what is seen and what moves). The
+ * still is one of the panels, so the model has the framing too, though it is not the first frame.
+ */
+export function ingredientsClipPrompt(doc: StoryboardDoc, shot: StoryboardShot): string {
+  const character = sheetDescription(doc, shot);
+  const base = joinWords(shot.description, shot.imageDetails, shot.motion, doc.style);
+  const scene = joinWords(base, loraTriggers(imageLoras(shot), base));
+  const face = shot.showFace ? " The character's face is clearly visible." : "";
+  return `Reference sheet: ${character} Generated video: ${scene}${face}`;
+}
+
+/** The panels of an Ingredients clip: the shot's photos, then its still (within the limit). */
+export function ingredientsClipImages(doc: StoryboardDoc, shot: StoryboardShot): { assetId: string }[] {
+  const still = shot.still?.assetId;
+  const photos = shotImages(doc, shot).filter(({ assetId }) => assetId !== still);
+  if (still == null) return photos;
+  return [...photos.slice(0, STORYBOARD_MAX_IMAGES - 1), { assetId: still }];
 }
 
 /** The image-to-video prompt of a shot: one continuous take of what happens from the still on. */

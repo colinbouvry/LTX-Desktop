@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import subprocess
+from pathlib import Path
 from dataclasses import dataclass, field
 from typing import Annotated, Any, Literal
 
@@ -16,7 +18,7 @@ from mcp.server.mcpserver import MCPServer
 from pydantic import Field
 from mcp.types import ToolAnnotations
 
-from . import client, media, storyboard
+from . import client, finish, media, nano_banana, storyboard
 from . import storyboard_project as project
 from .models import (
     AspectRatio,
@@ -911,16 +913,23 @@ async def ltx_storyboard_effect(
 
 
 @mcp.tool(name="ltx_storyboard_load", title="Open a film's storyboard in LTX Desktop", annotations=_WRITE)
-async def ltx_storyboard_load(manifest_path: str) -> str:
+async def ltx_storyboard_load(manifest_path: str, mode: Literal["replace", "update"] = "replace") -> str:
     """Send a film's storyboard to the app's Storyboard screen, from its manifest.
 
     The manifest is the film's ingredients.json with a "shots" list (see the MCP README).
     Every photo is added to the app; the storyboard is left in the app's inbox and the
     Storyboard screen asks to open it the next time it is shown or the window gets focus.
-    From there, HDR and "Send to timeline" are done in the app.
+    What ltx_storyboard_run already made comes along from the state file: each shot's image
+    (or its approved_image, approved), its clip and its effect runs, finished or still
+    running. The manifest's effects become each shot's effect chain. From there, HDR and
+    "Send to timeline" are done in the app.
 
     Args:
         manifest_path: Absolute path of the manifest (JSON).
+        mode: "replace" opens the film in place of the app's storyboard, after asking.
+            "update" only brings the runs (images, approvals, clips, effect runs and shot
+            resolutions) into the storyboard already open, shot by shot, without asking:
+            the words and settings changed in the app stay. Use it once the film is open.
 
     Returns:
         What was sent, and the shot lengths that were changed to ones the app allows
@@ -928,18 +937,41 @@ async def ltx_storyboard_load(manifest_path: str) -> str:
     """
     try:
         manifest = project.load_manifest(manifest_path)
+        state_file = project.state_path(manifest)
+        state = project.read_state(state_file)
     except project.ManifestError as exc:
         return str(exc)
     missing = project.missing_photos(manifest)
     if missing:
         return "These photos are missing:\n" + "\n".join(f"- {photo}" for photo in missing)
+    if state:
+        for entry in state.values():
+            if not isinstance(entry, dict):
+                continue
+            for job in [entry.get("image"), entry.get("clip"), *(entry.get("effects") or [])]:
+                if isinstance(job, dict) and job.get("generation_id"):
+                    await _refresh(job)
+        project.write_state(state_file, state)
     asset_ids = {photo: await _asset_id(str(photo)) for photo in project.all_photos(manifest)}
-    doc = project.storyboard_doc(manifest, asset_ids)
-    await client.request("PUT", "/api/storyboard/inbox", json_body={"title": manifest.title, "doc": doc})
+    # A run's output is already an asset of the app; only another file (an approved_image
+    # picked by hand) is added.
+    made = project.run_output_assets(state)
+    run_assets = {
+        path: made.get(path) or await _asset_id(path) for path in project.run_paths(manifest, state)
+    }
+    doc = project.storyboard_doc(manifest, asset_ids, state, run_assets)
+    await client.request("PUT", "/api/storyboard/inbox", json_body={"title": manifest.title, "doc": doc, "mode": mode})
+    shots = doc["shots"]
     lines = [
         f"## Sent \"{manifest.title}\" to LTX Desktop",
         f"- {len(manifest.shots)} shots, {len(manifest.ingredients)} ingredients, {len(asset_ids)} photos",
-        "- Open the Storyboard screen (or click the app window) and accept to replace the current one.",
+        f"- Already made: {sum(shot['still'] is not None for shot in shots)} images "
+        f"({sum(shot['approved'] for shot in shots)} approved), "
+        f"{sum(shot['video'] is not None for shot in shots)} clips, "
+        f"{sum(step['job'] is not None for shot in shots for step in shot['effects'])} effect runs",
+        "- The open Storyboard screen adds them to its shots within a few seconds."
+        if mode == "update"
+        else "- Open the Storyboard screen (or click the app window) and accept to replace the current one.",
     ]
     rounded = project.rounded_durations(manifest)
     if rounded:
@@ -952,19 +984,27 @@ _BUSY = ("queued", "running", "cancelling")
 
 
 async def _refresh(job: dict[str, Any]) -> str:
-    """Bring one recorded run up to date from the queue; returns its status."""
-    if job.get("output"):
+    """Bring one recorded run up to date from the queue; returns its status.
+
+    A finished run records its output's path and its asset id: the app shows the asset
+    the generation made, so the storyboard must name that one, not a copy of the file.
+    """
+    if job.get("output") and job.get("asset_id"):
         return "succeeded"
     try:
         generation = await client.request("GET", f"/api/generations/{job['generation_id']}")
     except client.BackendError:
+        if job.get("output"):
+            return "succeeded"
         job["status"] = "missing"
         return "missing"
     status = str(generation.get("status"))
     job["status"] = status
     if status == "succeeded":
-        paths = [output.get("path") for output in generation.get("outputs") or [] if output.get("path")]
-        job["output"] = paths[0] if paths else None
+        outputs = [output for output in generation.get("outputs") or [] if output.get("path")]
+        job["output"] = outputs[0]["path"] if outputs else None
+        if outputs and outputs[0].get("id"):
+            job["asset_id"] = str(outputs[0]["id"])
     elif status in ("failed", "cancelled"):
         job["error"] = generation.get("error_message") or generation.get("error_code")
     return status
@@ -988,6 +1028,8 @@ async def _queue_job(route: str, body: dict[str, Any]) -> dict[str, Any]:
 
 
 async def _run_image(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
+    if project.shot_image_engine(manifest, shot) == project.NANO_ENGINE:
+        return await _run_nano_image(manifest, shot, entry, force)
     reason = await _blocked(entry.get("image"), force)
     if reason:
         return reason
@@ -997,7 +1039,7 @@ async def _run_image(manifest: project.Manifest, shot: project.Shot, entry: dict
             shot=project.image_scene(shot),
             style=manifest.style,
             aspect_ratio=manifest.aspect_ratio,
-            resolution=manifest.resolution,
+            resolution=project.shot_image_resolution(manifest, shot),
             seed=None,
         )
         entry["image"] = await _queue_job("/api/generations/text-to-image", body)
@@ -1008,7 +1050,7 @@ async def _run_image(manifest: project.Manifest, shot: project.Shot, entry: dict
         shot=project.image_scene(shot),
         style=manifest.style,
         aspect_ratio=manifest.aspect_ratio,
-        resolution=manifest.resolution,
+        resolution=project.shot_image_resolution(manifest, shot),
         strength=storyboard.DEFAULT_IMAGE_STRENGTH,
         seed=None,
         negative_prompt=shot.negative_prompt,
@@ -1018,6 +1060,48 @@ async def _run_image(manifest: project.Manifest, shot: project.Shot, entry: dict
     return f"image queued ({len(photos)} photos)"
 
 
+async def _run_nano_image(
+    manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool
+) -> str:
+    """The shot's image made by Nano Banana at 4K from its photos and words, outside the queue."""
+    image = entry.get("image") or {}
+    if image.get("engine") == project.NANO_ENGINE and image.get("output") and not force:
+        return f"already done ({image['output']})"
+    path = await nano_banana.make_image(manifest, shot, approved=None)
+    entry["image"] = {
+        "engine": project.NANO_ENGINE,
+        "generation_id": None,
+        "output": str(path),
+        "asset_id": await _asset_id(str(path)),
+        "status": "succeeded",
+    }
+    return f"image made by Nano Banana 4K: {path}"
+
+
+async def _run_image_4k(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
+    """The approved image again at 4K (same framing and light, real detail), for the clip."""
+    approved = entry.get("approved_image")
+    if not approved:
+        return "skipped: no approved_image in the state file yet"
+    image = entry.get("image") or {}
+    if image.get("engine") == project.NANO_ENGINE and image.get("output") == approved:
+        return "skipped: the approved image is already a Nano Banana 4K image"
+    done = entry.get("image_4k") or {}
+    if done.get("from") == str(approved) and done.get("output") and not force:
+        return f"already done ({done['output']})"
+    path = await nano_banana.make_image(manifest, shot, approved=Path(str(approved)))
+    entry["image_4k"] = {"from": str(approved), "output": str(path), "asset_id": await _asset_id(str(path))}
+    return f"4K image made: {path}"
+
+
+def _image_4k_asset(entry: dict[str, Any]) -> str | None:
+    """The 4K version of the approved image, while it is the one approved."""
+    done = entry.get("image_4k") or {}
+    if done.get("asset_id") and done.get("from") == str(entry.get("approved_image")):
+        return str(done["asset_id"])
+    return None
+
+
 async def _run_clip(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
     approved = entry.get("approved_image")
     if not approved:
@@ -1025,21 +1109,56 @@ async def _run_clip(manifest: project.Manifest, shot: project.Shot, entry: dict[
     reason = await _blocked(entry.get("clip"), force)
     if reason:
         return reason
+    # The approved image is usually the image run's own output: name that asset, not a copy.
+    image = entry.get("image") or {}
+    start = (
+        str(image["asset_id"])
+        if image.get("asset_id") and image.get("output") == approved
+        else await _asset_id(str(approved))
+    )
+    if shot.clip_from_ingredients:
+        return await _run_ingredients_clip(manifest, shot, entry, start)
+    four_k = _image_4k_asset(entry)
     route, body = storyboard.clip_request(
-        await _asset_id(str(approved)),
+        four_k or start,
         action=shot.motion or shot.description,
         style=manifest.style,
         duration=shot.duration,
-        resolution=manifest.resolution,
+        resolution=project.shot_resolution(manifest, shot),
         aspect_ratio=manifest.aspect_ratio,
         fps=24,
         camera_motion=shot.camera_motion,
-        model=storyboard.STORYBOARD_MODEL,
+        model=project.shot_clip_model(manifest, shot),
         seed=None,
         negative_prompt=shot.negative_prompt,
     )
     entry["clip"] = await _queue_job(route, body)
-    return f"clip queued ({shot.duration} s)"
+    return f"clip queued ({shot.duration} s{', from the 4K image' if four_k else ''})"
+
+
+async def _run_ingredients_clip(
+    manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], start: str
+) -> str:
+    """An Ingredients clip, as the app's "Clip from the ingredients": the photos, then the image."""
+    photos = [await _asset_id(str(photo)) for photo in project.shot_photos(manifest, shot)]
+    panels = [asset for asset in photos if asset != start][: storyboard.MAX_INGREDIENT_IMAGES - 1] + [start]
+    if len(panels) < 2:
+        return "skipped: a clip from the ingredients needs the shot's photos"
+    body = storyboard.still_body(
+        panels,
+        ingredients=project.sheet_description(manifest, shot),
+        shot=" ".join(part for part in (project.image_scene(shot), shot.motion) if part),
+        style=manifest.style,
+        aspect_ratio=manifest.aspect_ratio,
+        resolution=project.shot_image_resolution(manifest, shot),
+        strength=storyboard.DEFAULT_IMAGE_STRENGTH,
+        seed=None,
+        negative_prompt=shot.negative_prompt,
+        show_face=shot.show_face,
+    )
+    body["params"].update(output="video", duration=shot.duration)
+    entry["clip"] = await _queue_job("/api/generations/ic-lora-recipes/ingredients", body)
+    return f"clip queued from the ingredients ({len(panels)} images, {shot.duration} s)"
 
 
 async def _run_effect(manifest: project.Manifest, shot: project.Shot, entry: dict[str, Any], force: bool) -> str:
@@ -1073,22 +1192,38 @@ async def _run_effect(manifest: project.Manifest, shot: project.Shot, entry: dic
     return f"effect {len(jobs)}/{len(shot.effects)} queued ({step['effect']})"
 
 
-_STEPS = {"images": _run_image, "clips": _run_clip, "effects": _run_effect}
+_STEPS = {"images": _run_image, "image4k": _run_image_4k, "clips": _run_clip, "effects": _run_effect}
+# Nano Banana images run this many at a time (each takes 30 to 60 s at Gemini).
+_NANO_AT_ONCE = 4
 
 
 @mcp.tool(name="ltx_storyboard_run", title="Queue one step of a film's shots", annotations=_WRITE)
 async def ltx_storyboard_run(
     manifest_path: str,
-    step: Literal["images", "clips", "effects"],
+    step: Literal["images", "image4k", "clips", "effects", "finish"],
     shots: str | None = None,
     force: bool = False,
 ) -> str:
     """Queue one step for the film's shots, and remember each run in <name>.state.json.
 
     - images: each shot's image, with its ingredients' photos (text only when it has none).
+      With "image_engine": "nano-banana-4k" (the film's or the shot's), Nano Banana makes it
+      at 4K from the photos and the words, outside LTX Desktop (Gemini; about 0.24 USD and
+      30 to 60 s each, four at a time): it is done when the call returns.
+    - image4k: Nano Banana remakes each shot's approved image at 4K, same framing and light,
+      with real photographic detail, into <name>.images/. The clips then start from it while
+      that image stays approved. Worth it for 1440p and 2160p clips.
     - clips: each shot's clip, from the image set as "approved_image" in the state file.
     - effects: the next effect of each shot's "effects" list, on the previous result. Call
       again after ltx_storyboard_collect to queue the following one.
+    - finish: on this computer, not in LTX Desktop: each shot's final clip (its last effect,
+      never the upscale-4k one) gets x2 size, RIFE x2 frames and an HDR10 HEVC encode, into
+      <name>.finish/. A worker process does the shots one by one while the LTX queue is idle,
+      and writes their progress to <name>.finish.json. The manifest's optional "finish" object
+      sets interpolate, upscale (1 or 2), hdr10, model, rife_model, crf and grain (0-20).
+      "model": "seedvr2-7b" upscales with SeedVR2: real 4K detail, about 22 min per 6 s on an
+      RTX 5090; a 1088p clip is its best start, and a 2160p one is halved first. The default,
+      Real-ESRGAN, is fast but soft, and leaves clips past 1080p at their size.
 
     A shot whose step is running or done is left alone, unless force is true.
 
@@ -1108,8 +1243,28 @@ async def ltx_storyboard_run(
         state = project.read_state(state_file)
     except project.ManifestError as exc:
         return str(exc)
+    if step == "finish":
+        return _queue_finish(manifest, chosen, state, force)
     run = _STEPS[step]
     lines = [f"## {step} ({len(chosen)} shots)"]
+    if step in ("images", "image4k"):
+        # Nano Banana images take a minute each: several at once, the state written as each ends.
+        gate = asyncio.Semaphore(_NANO_AT_ONCE)
+
+        async def one(shot: project.Shot) -> str:
+            async with gate:
+                entry = state.setdefault(shot.id, {})
+                try:
+                    return await run(manifest, shot, entry, force)
+                except (client.BackendError, nano_banana.NanoBananaError, OSError, subprocess.CalledProcessError) as exc:
+                    return f"refused: {exc}"
+                finally:
+                    project.write_state(state_file, state)
+
+        outcomes = await asyncio.gather(*(one(shot) for shot in chosen))
+        lines.extend(f"- {shot.id}: {outcome}" for shot, outcome in zip(chosen, outcomes))
+        lines.append(f"State: {state_file}")
+        return "\n".join(lines)
     for shot in chosen:
         entry = state.setdefault(shot.id, {})
         try:
@@ -1120,6 +1275,41 @@ async def ltx_storyboard_run(
             project.write_state(state_file, state)
         lines.append(f"- {shot.id}: {outcome}")
     lines.append(f"State: {state_file}")
+    return "\n".join(lines)
+
+
+def _queue_finish(
+    manifest: project.Manifest, chosen: list[project.Shot], state: dict[str, Any], force: bool
+) -> str:
+    """Mark the shots to finish and start the worker unless one is already at work."""
+    try:
+        finish.find_tools(finish.manifest_settings(manifest.path))
+    except (finish.FinishError, OSError, ValueError) as exc:
+        return f"The finishing step cannot run: {exc}"
+    finish_file = finish.finish_state_path(manifest.path)
+    finishing = finish.read_finish_state(finish_file)
+    lines = [f"## finish ({len(chosen)} shots)"]
+    queued = 0
+    for shot in chosen:
+        source = finish.source_clip(state.get(shot.id) or {})
+        previous = finishing.get(shot.id) or {}
+        if source is None:
+            lines.append(f"- {shot.id}: skipped: no clip yet")
+        elif previous.get("status") in ("queued", "running") and not force:
+            lines.append(f"- {shot.id}: already {previous['status']}")
+        elif previous.get("status") == "succeeded" and previous.get("source") == str(source) and not force:
+            lines.append(f"- {shot.id}: already done ({previous.get('output')})")
+        else:
+            finishing[shot.id] = {"status": "queued", "source": str(source), "output": None, "error": None}
+            queued += 1
+            lines.append(f"- {shot.id}: queued ({source.name})")
+    finish.write_finish_state(finish_file, finishing)
+    if queued and not finish.worker_alive(finishing):
+        finish.start_worker(manifest.path)
+        lines.append("Worker started: it waits while LTX Desktop is generating.")
+    elif queued:
+        lines.append("The worker already at work takes these after its current shot.")
+    lines.append(f"Progress: {finish_file} (ltx_storyboard_collect reports it). Files: {finish.finish_dir(manifest.path)}")
     return "\n".join(lines)
 
 
@@ -1156,11 +1346,22 @@ async def ltx_storyboard_collect(manifest_path: str) -> str:
             status = await _refresh(job)
             detail = job.get("output") if status == "succeeded" else job.get("error")
             parts.append(f"  - {name}: {status}" + (f" ({detail})" if detail else ""))
+        four_k = entry.get("image_4k") or {}
+        if four_k.get("output"):
+            current = four_k.get("from") == str(entry.get("approved_image"))
+            parts.append(f"  - 4K image: {four_k['output']}" + ("" if current else " (from an image no longer approved)"))
         if entry.get("image", {}).get("output") and not entry.get("approved_image"):
             parts.append("  - no approved_image yet")
         lines.append(f"- {shot.id}")
         lines.extend(parts)
     project.write_state(state_file, state)
+    finishing = finish.read_finish_state(finish.finish_state_path(manifest.path))
+    if finishing:
+        lines.append("## Finish")
+        for shot_id, job in sorted(finishing.items()):
+            detail = job.get("output") if job.get("status") == "succeeded" else job.get("error")
+            took = f", {job['minutes']} min" if job.get("minutes") is not None else ""
+            lines.append(f"- {shot_id}: {job.get('status')}{took}" + (f" ({detail})" if detail else ""))
     if len(lines) == 1:
         return "Nothing has run yet: call ltx_storyboard_run first."
     lines.append(f"State: {state_file}")

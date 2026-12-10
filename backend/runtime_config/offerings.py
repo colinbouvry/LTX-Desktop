@@ -12,12 +12,15 @@ from api_types import OfferingId, LTXLocalModelId, LTXVideoGenPipeline
 from runtime_config.model_download_specs import ltx_generation_bundle_on_disk
 
 # Newest first — same order as ALL_LTX_LOCAL_MODEL_IDS.
-OFFERING_IDS: tuple[OfferingId, ...] = ("ltx-2.5-fast", "ltx-2.3-fast")
+# Pro last: an offering listed first becomes the default model.
+OFFERING_IDS: tuple[OfferingId, ...] = ("ltx-2.5-fast", "ltx-2.3-fast", "ltx-2.5-pro")
 
 # Preferred checkpoint first within an offering (2.3 1.1 before 2.3 1.0).
 OFFERING_LOCAL_MODEL_IDS: dict[OfferingId, tuple[LTXLocalModelId, ...]] = {
     "ltx-2.5-fast": ("ltx-2.5-22b-distilled",),
     "ltx-2.3-fast": ("ltx-2.3-22b-distilled-1.1", "ltx-2.3-22b-distilled"),
+    # The non-distilled 2.5: two stages with CFG, slower and sharper than Fast.
+    "ltx-2.5-pro": ("ltx-2.5-22b-dev",),
 }
 
 # ltxv-api ids. Unused in v1 (create stays local); keep next to the offering table
@@ -25,6 +28,7 @@ OFFERING_LOCAL_MODEL_IDS: dict[OfferingId, tuple[LTXLocalModelId, ...]] = {
 OFFERING_TO_API_MODEL: dict[OfferingId, str] = {
     "ltx-2.3-fast": "ltx-2-3-fast",
     "ltx-2.5-fast": "ltx-2-5-fast",
+    "ltx-2.5-pro": "ltx-2-5-pro",
 }
 
 # Home/Remote create remaps offering → this pipeline id at execute. One owner so

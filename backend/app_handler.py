@@ -33,6 +33,7 @@ from handlers import (
     TtsHandler,
     OutputsHandler,
     FeatureFlagsHandler,
+    StoryboardFinishHandler,
     StoryboardInboxHandler,
     RuntimePolicyHandler,
     SettingsHandler,
@@ -536,6 +537,13 @@ class AppHandler:
         )
         self.feature_flags = FeatureFlagsHandler(lock=self._lock, config=config)
         self.storyboard_inbox = StoryboardInboxHandler(lock=self._lock, config=config)
+        self.storyboard_finish = StoryboardFinishHandler(
+            state=self.state,
+            lock=self._lock,
+            generation_handler=self.generation,
+            pipelines_handler=self.pipelines,
+            config=config,
+        )
 
         self.suggest_gap_prompt = SuggestGapPromptHandler(
             state=self.state,

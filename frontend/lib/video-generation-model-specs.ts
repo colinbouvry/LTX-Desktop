@@ -43,6 +43,7 @@ export const VIDEO_GENERATION_RESOLUTION_ORDER: readonly VideoGenerationResoluti
   '540p',
   '720p',
   '1080p',
+  '1088p',
   '1440p',
   '2160p',
 ]
@@ -1217,6 +1218,7 @@ const PIPELINE_DISPLAY_NAMES: Record<string, string> = {
   'pro-2.5': 'LTX-2.5 Pro',
   'ltx-2.3-fast': 'LTX 2.3 Fast',
   'ltx-2.5-fast': 'LTX 2.5 Fast',
+  'ltx-2.5-pro': 'LTX 2.5 Pro',
 }
 
 /** Returns a display label for a known video pipeline, or null if unknown/absent. */

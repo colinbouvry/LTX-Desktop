@@ -10,6 +10,7 @@ import pytest
 from mcp.server.mcpserver.exceptions import ToolError
 
 from ltx_desktop_mcp import server
+from ltx_desktop_mcp import storyboard_project as project
 from tests.fake_backend import FakeBackend, FakeState
 
 
@@ -250,10 +251,197 @@ async def test_storyboard_load_sends_the_doc_the_manifest_makes(backend, tmp_pat
 
     text = await _call("ltx_storyboard_load", manifest_path=str(manifest_path))
 
-    assert backend.state.inbox == {"title": "Le Gardien du Phare", "doc": _EXAMPLE["doc"]}
+    assert backend.state.inbox == {"title": "Le Gardien du Phare", "doc": _EXAMPLE["doc"], "mode": "replace"}
     assert len(backend.state.ingested) == 2
     # 7 s is not a storyboard length: the nearest, the longer of two, and said so.
     assert "Shot 02: 7 s -> 8 s" in text
+
+
+@pytest.mark.anyio
+async def test_storyboard_load_brings_the_runs_already_made(backend, tmp_path):
+    """Images, the approval, the clip and a running effect from the state file reach the app."""
+    for ingredient in _EXAMPLE["manifest"]["ingredients"]:
+        for photo in ingredient["photos"]:
+            (tmp_path / photo).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / photo).write_bytes(b"png")
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(_EXAMPLE["manifest"]), encoding="utf-8")
+    state_path = tmp_path / "ingredients.state.json"
+    state_path.write_text(json.dumps(_EXAMPLE["state"]), encoding="utf-8")
+    backend.state.generations["gen-retake-03"] = {"id": "gen-retake-03", "status": "running", "outputs": []}
+
+    text = await _call("ltx_storyboard_load", manifest_path=str(manifest_path))
+
+    assert backend.state.inbox == {"title": "Le Gardien du Phare", "doc": _EXAMPLE["doc_with_runs"], "mode": "replace"}
+    # The approved image is the image's output: added once.
+    assert backend.state.ingested[2:] == ["C:/outputs/02.png", "C:/outputs/03.png", "C:/outputs/03.mp4"]
+    assert "2 images (1 approved), 1 clips, 1 effect runs" in text
+    # The state file was brought up to date from the queue.
+    retake = json.loads(state_path.read_text(encoding="utf-8"))["03"]["effects"][0]
+    assert retake["status"] == "running"
+
+
+@pytest.mark.anyio
+async def test_storyboard_load_names_the_asset_a_run_made_not_a_copy(backend, tmp_path):
+    """The app shows a generation's own output: adding the file again would make a copy."""
+    manifest = {**_EXAMPLE["manifest"], "ingredients": [{**i, "photos": []} for i in _EXAMPLE["manifest"]["ingredients"]]}
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    state_path = tmp_path / "ingredients.state.json"
+    state_path.write_text(json.dumps({"02": {"image": {"generation_id": "gen-02"}}}), encoding="utf-8")
+    backend.state.generations["gen-02"] = {
+        "id": "gen-02",
+        "status": "succeeded",
+        "outputs": [{"id": "made-02", "path": "C:/assets/made-02.png"}],
+    }
+
+    await _call("ltx_storyboard_load", manifest_path=str(manifest_path))
+
+    assert backend.state.inbox["doc"]["shots"][0]["still"] == {"generationId": "gen-02", "assetId": "made-02"}
+    assert backend.state.ingested == []
+    image = json.loads(state_path.read_text(encoding="utf-8"))["02"]["image"]
+    assert (image["output"], image["asset_id"]) == ("C:/assets/made-02.png", "made-02")
+
+
+@pytest.mark.anyio
+async def test_storyboard_clip_starts_on_the_image_asset_at_the_shot_resolution(backend, tmp_path):
+    """The approved image is the image run's own asset (no copy), and the shot's 1080p wins."""
+    manifest = {**_EXAMPLE["manifest"], "ingredients": [{**i, "photos": []} for i in _EXAMPLE["manifest"]["ingredients"]]}
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    image = {"generation_id": "gen-03", "output": "C:/assets/made-03.png", "asset_id": "made-03"}
+    (tmp_path / "ingredients.state.json").write_text(
+        json.dumps({"03": {"image": image, "approved_image": "C:/assets/made-03.png"}}), encoding="utf-8"
+    )
+
+    text = await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="clips", shots="03")
+
+    assert "03: clip queued" in text
+    assert backend.state.ingested == []
+    route, body = backend.state.queued[0]
+    assert route == "/api/generations/image-to-video"
+    assert body["inputs"]["startFrame"] == {"assetId": "made-03"}
+    assert body["params"]["resolution"] == "1080p"
+
+
+@pytest.mark.anyio
+async def test_storyboard_clip_from_the_ingredients_sends_their_photos_then_the_image(backend, tmp_path):
+    """clip_from_ingredients makes an Ingredients clip: the photos, the image last, as a video."""
+    for ingredient in _EXAMPLE["manifest"]["ingredients"]:
+        for photo in ingredient["photos"]:
+            (tmp_path / photo).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / photo).write_bytes(b"png")
+    shots = [{**shot, "clip_from_ingredients": shot["id"] == "03"} for shot in _EXAMPLE["manifest"]["shots"]]
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps({**_EXAMPLE["manifest"], "shots": shots}), encoding="utf-8")
+    image = {"generation_id": "gen-03", "output": "C:/assets/made-03.png", "asset_id": "made-03"}
+    (tmp_path / "ingredients.state.json").write_text(
+        json.dumps({"03": {"image": image, "approved_image": "C:/assets/made-03.png"}}), encoding="utf-8"
+    )
+
+    text = await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="clips", shots="03")
+
+    assert "03: clip queued from the ingredients" in text
+    route, body = backend.state.queued[0]
+    assert route == "/api/generations/ic-lora-recipes/ingredients"
+    panels = [image["assetId"] for image in body["inputs"]["images"]]
+    assert len(panels) >= 2 and panels[-1] == "made-03"
+    assert body["params"]["output"] == "video"
+    assert body["params"]["duration"] == 5
+    assert "He climbs down slowly." in body["params"]["prompt"]
+
+
+@pytest.mark.anyio
+async def test_storyboard_clip_runs_on_the_shot_model_or_the_film_model(backend, tmp_path):
+    shots = [{**shot, "clip_model": "ltx-2.5-pro"} if shot["id"] == "03" else shot for shot in _EXAMPLE["manifest"]["shots"]]
+    manifest = {
+        **_EXAMPLE["manifest"],
+        "clip_model": "ltx-2.3-fast",
+        "ingredients": [{**i, "photos": []} for i in _EXAMPLE["manifest"]["ingredients"]],
+        "shots": shots,
+    }
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    image = lambda shot_id: {"generation_id": f"gen-{shot_id}", "output": f"C:/assets/{shot_id}.png", "asset_id": shot_id}
+    (tmp_path / "ingredients.state.json").write_text(
+        json.dumps({sid: {"image": image(sid), "approved_image": f"C:/assets/{sid}.png"} for sid in ("02", "03")}),
+        encoding="utf-8",
+    )
+
+    await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="clips", shots="02,03")
+
+    models = [body["params"]["model"] for _route, body in backend.state.queued]
+    assert models == ["ltx-2.3-fast", "ltx-2.5-pro"]
+
+
+@pytest.mark.anyio
+async def test_storyboard_2160p_makes_the_clip_at_2160p_and_the_image_at_1080p(backend, tmp_path):
+    manifest = {
+        **_EXAMPLE["manifest"],
+        "resolution": "2160p",
+        "ingredients": [{**i, "photos": []} for i in _EXAMPLE["manifest"]["ingredients"]],
+    }
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    image = {"generation_id": "gen-02", "output": "C:/assets/02.png", "asset_id": "02"}
+    (tmp_path / "ingredients.state.json").write_text(
+        json.dumps({"02": {"image": image, "approved_image": "C:/assets/02.png"}}), encoding="utf-8"
+    )
+
+    await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="clips", shots="02")
+    await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="images", shots="03", force=True)
+
+    (_clip_route, clip), (_image_route, still) = backend.state.queued
+    assert clip["params"]["resolution"] == "2160p"
+    # Text-to-image at 1080p: 1920x1080 in 16:9.
+    assert (still["params"]["width"], still["params"]["height"]) == (1920, 1088)
+
+
+def test_storyboard_clip_from_the_ingredients_needs_the_fast_model(tmp_path):
+    shots = [{**shot, "clip_from_ingredients": True, "clip_model": "ltx-2.5-pro"} for shot in _EXAMPLE["manifest"]["shots"]]
+    with pytest.raises(project.ManifestError, match="only on ltx-2.5-fast"):
+        project.parse_manifest({**_EXAMPLE["manifest"], "shots": shots}, tmp_path / "ingredients.json")
+
+
+def test_storyboard_pro_clips_stop_at_1080p(tmp_path):
+    """The app renders 1440p and 4K in windows, and only the Fast models do; Pro failed there in the queue."""
+    manifest = {**_EXAMPLE["manifest"], "clip_model": "ltx-2.5-pro", "resolution": "2160p"}
+    with pytest.raises(project.ManifestError, match="1080p at most"):
+        project.parse_manifest(manifest, tmp_path / "ingredients.json")
+    with pytest.raises(project.ManifestError, match="Fast model for 1088p"):
+        project.parse_manifest({**manifest, "resolution": "1088p"}, tmp_path / "ingredients.json")
+    shots = [{**shot, "clip_from_ingredients": False} for shot in _EXAMPLE["manifest"]["shots"]]
+    shots[0] = {**shots[0], "resolution": "1080p"}
+    manifest = {**manifest, "resolution": "1080p", "shots": shots}
+    assert project.parse_manifest(manifest, tmp_path / "ingredients.json").clip_model == "ltx-2.5-pro"
+
+
+@pytest.mark.anyio
+async def test_storyboard_load_update_sends_the_runs_for_the_open_storyboard(backend, tmp_path):
+    manifest = {**_EXAMPLE["manifest"], "ingredients": [{**i, "photos": []} for i in _EXAMPLE["manifest"]["ingredients"]]}
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    text = await _call("ltx_storyboard_load", manifest_path=str(manifest_path), mode="update")
+
+    assert backend.state.inbox["mode"] == "update"
+    assert "adds them to its shots" in text
+
+
+@pytest.mark.anyio
+async def test_storyboard_load_leaves_out_failed_runs(backend, tmp_path):
+    manifest = {**_EXAMPLE["manifest"], "ingredients": [{**i, "photos": []} for i in _EXAMPLE["manifest"]["ingredients"]]}
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    (tmp_path / "ingredients.state.json").write_text(
+        json.dumps({"02": {"image": {"generation_id": "gen-failed"}}}), encoding="utf-8"
+    )
+    backend.state.generations["gen-failed"] = {"id": "gen-failed", "status": "failed", "outputs": []}
+
+    await _call("ltx_storyboard_load", manifest_path=str(manifest_path))
+
+    shot = backend.state.inbox["doc"]["shots"][0]
+    assert (shot["still"], shot["approved"], shot["video"]) == (None, False, None)
 
 
 @pytest.mark.anyio
@@ -310,3 +498,14 @@ async def test_queue_status_reports_outputs_and_errors(backend):
     assert rows["ok"]["outputs"] == [r"C:\out\clip.mp4"]
     assert rows["bad"]["error"] == "EXECUTOR_FAILED"
 
+
+def test_storyboard_1088p_is_a_clip_resolution_with_a_1080p_image(tmp_path):
+    """1088p is the 4K first pass alone: the clip asks for 1088p, the image stays 1080p."""
+    shots = [{**shot, "clip_from_ingredients": False} for shot in _EXAMPLE["manifest"]["shots"]]
+    manifest = project.parse_manifest(
+        {**_EXAMPLE["manifest"], "resolution": "1088p", "clip_model": "ltx-2.5-fast", "shots": shots},
+        tmp_path / "ingredients.json",
+    )
+    shot = manifest.shots[0]
+    assert project.shot_resolution(manifest, shot) == "1088p"
+    assert project.shot_image_resolution(manifest, shot) == "1080p"

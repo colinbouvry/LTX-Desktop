@@ -159,7 +159,7 @@ ModelCheckpointID = Literal[
 ]
 # T2V/I2V/A2V/LoRA create-body `params.model`. Not a GenSpace pipeline (`fast`)
 # and not a checkpoint id. Future API rows (`ltx-2.5-pro`, …) join this union.
-OfferingId = Literal["ltx-2.3-fast", "ltx-2.5-fast"]
+OfferingId = Literal["ltx-2.3-fast", "ltx-2.5-fast", "ltx-2.5-pro"]
 
 JsonObject: TypeAlias = dict[str, object]
 VideoCameraMotion = Literal[
@@ -645,6 +645,35 @@ class HdrConvertCancelledResponse(BaseModel):
 HdrConvertResponse = HdrConvertCompleteResponse | HdrConvertCancelledResponse
 
 
+StoryboardFinishModel = Literal["realesrgan-x4plus", "realesr-animevideov3"]
+
+
+class StoryboardFinishRequest(BaseModel):
+    """Finish a 1080p clip on this computer: RIFE frames, Real-ESRGAN size, an HDR10 encode."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    video_path: str
+    # Twice the frame rate (RIFE).
+    interpolate: bool = True
+    # 2 doubles the size (Real-ESRGAN), 1 keeps it.
+    upscale: Literal[1, 2] = 2
+    # HEVC 10-bit tagged HDR10 (PQ, BT.2020): the SDR picture placed for an HDR screen.
+    hdr10: bool = True
+    # The photo model keeps skin and fabric; the anime one is much faster and smoother.
+    model: StoryboardFinishModel = "realesrgan-x4plus"
+    # Film grain on the brightness, new every frame: 0 for none, about 6 for subtle 35 mm.
+    grain: int = Field(default=0, ge=0, le=20)
+
+
+class StoryboardFinishResponse(BaseModel):
+    status: Literal["complete"]
+    video_path: str
+    width: int
+    height: int
+    fps: float
+
+
 TtsEngineId = Literal["pocket-tts", "kokoro"]
 
 
@@ -740,8 +769,10 @@ class OutputsListResponse(BaseModel):
     outputs_dir: str
 
 
+# 1088p is the first pass of the 4K canvas (1920x1088 in 16:9), returned without the
+# second pass. Like 270p and 360p, it is text and image to video on the Fast models only.
 LTXVideoGenResolution: TypeAlias = Literal[
-    "270p", "360p", "540p", "720p", "1080p", "1440p", "2160p"
+    "270p", "360p", "540p", "720p", "1080p", "1088p", "1440p", "2160p"
 ]
 LTXLocalA2VResolution: TypeAlias = Literal[
     "270p", "360p", "540p", "720p", "1080p", "1440p", "2160p"

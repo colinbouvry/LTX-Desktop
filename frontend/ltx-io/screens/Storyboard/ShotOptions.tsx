@@ -13,11 +13,13 @@ import type { StoryboardCatalogs, StoryboardLoraOption } from "./storyboardCatal
 import {
   STORYBOARD_CAMERA_MOTIONS,
   STORYBOARD_CLIP_MODELS,
+  STORYBOARD_CLIP_MODEL_LABELS,
   STORYBOARD_FPS,
   STORYBOARD_MAX_CLIP_LORAS,
   STORYBOARD_MAX_IMAGE_LORAS,
   STORYBOARD_MAX_IMAGES,
   STORYBOARD_RESOLUTIONS,
+  STORYBOARD_RESOLUTION_LABELS,
   EXTEND_SECONDS,
   RETAKE_SECONDS,
   CAMERA_AZIMUTHS,
@@ -713,7 +715,7 @@ export function ShotOptions({
               >
                 {STORYBOARD_CLIP_MODELS.map((model) => (
                   <option key={model} value={model}>
-                    {model === "ltx-2.5-fast" ? "LTX 2.5 Fast" : "LTX 2.3 Fast"}
+                    {STORYBOARD_CLIP_MODEL_LABELS[model]}
                   </option>
                 ))}
               </select>
@@ -759,7 +761,7 @@ export function ShotOptions({
                 <option value="">Storyboard ({doc.resolution})</option>
                 {STORYBOARD_RESOLUTIONS.map((resolution) => (
                   <option key={resolution} value={resolution}>
-                    {resolution}
+                    {STORYBOARD_RESOLUTION_LABELS[resolution]}
                   </option>
                 ))}
               </select>
@@ -769,9 +771,22 @@ export function ShotOptions({
             </Labeled>
           </div>
           <Checkbox
+            label="Clip from the ingredients (keeps their look when the camera moves or a face turns)"
+            checked={shot.clipFromIngredients}
+            disabled={shot.voice != null || commonCount + shot.images.length === 0}
+            onChange={(clipFromIngredients) => onEdit({ clipFromIngredients })}
+          />
+          {shot.clipFromIngredients && shot.voice == null ? (
+            <Text as="p" variant="body" size="sm" className={styles.hint}>
+              The photos and the image guide every frame, but the model frames the shot itself: the
+              clip may not start on the image. Write the camera move in "What moves"; the Model and
+              Camera settings are not used.
+            </Text>
+          ) : null}
+          <Checkbox
             label="End on the next shot's image (seamless cut)"
             checked={shot.endOnNextShot}
-            disabled={isLast || shot.voice != null}
+            disabled={isLast || shot.voice != null || shot.clipFromIngredients}
             onChange={(endOnNextShot) => onEdit({ endOnNextShot })}
           />
           <AudioAssetField

@@ -1,5 +1,5 @@
 {
-  "about": "A minimal film manifest and the Storyboard doc ltx_storyboard_load sends for it, with the photos added as asset-1 and asset-2. The MCP tests check the doc is what the manifest makes; the app tests check the app opens it.",
+  "about": "A minimal film manifest and the Storyboard doc ltx_storyboard_load sends for it, with the photos added as asset-1 and asset-2. 'state' is a state file of runs already made; 'doc_with_runs' is the doc sent with it, the run files added next as asset-3 to asset-5. The MCP tests check both docs are what the manifest (and state) make; the app tests check the app opens them.",
   "manifest": {
     "film": "Le Gardien du Phare",
     "style": "Cinematic, stormy Breton coast.",
@@ -22,14 +22,27 @@
       }
     ],
     "shots": [
-      { "id": "02", "description": "He looks out at the grey sea.", "duration": 7 },
+      {
+        "id": "02",
+        "description": "He looks out at the grey sea.",
+        "duration": 7
+      },
       {
         "id": "03",
         "description": "He climbs down the ladder into the cave.",
         "image_details": "Seen from behind.",
         "motion": "He climbs down slowly.",
         "camera_motion": "dolly_in",
-        "show_face": false
+        "show_face": false,
+        "effects": [
+          {
+            "effect": "retake",
+            "seconds": 3,
+            "start_seconds": 1
+          },
+          "upscale-4k"
+        ],
+        "resolution": "1080p"
       }
     ]
   },
@@ -40,9 +53,21 @@
         "id": "gardien",
         "name": "Le gardien",
         "description": "A weathered lighthouse keeper of about sixty.",
-        "images": [{ "assetId": "asset-1" }, { "assetId": "asset-2" }]
+        "images": [
+          {
+            "assetId": "asset-1"
+          },
+          {
+            "assetId": "asset-2"
+          }
+        ]
       },
-      { "id": "cave", "name": "La cave", "description": "A low vaulted concrete shelter.", "images": [] }
+      {
+        "id": "cave",
+        "name": "La cave",
+        "description": "A low vaulted concrete shelter.",
+        "images": []
+      }
     ],
     "style": "Cinematic, stormy Breton coast.",
     "aspectRatio": "16:9",
@@ -59,10 +84,13 @@
         "negativePrompt": "",
         "cameraMotion": "none",
         "showFace": true,
+        "clipFromIngredients": false,
+        "clipModel": "ltx-2.5-fast",
         "still": null,
         "approved": false,
         "video": null,
-        "effects": []
+        "effects": [],
+        "resolution": null
       },
       {
         "id": "03",
@@ -74,10 +102,194 @@
         "negativePrompt": "",
         "cameraMotion": "dolly_in",
         "showFace": false,
+        "clipFromIngredients": false,
+        "clipModel": "ltx-2.5-fast",
         "still": null,
         "approved": false,
         "video": null,
-        "effects": []
+        "effects": [
+          {
+            "effectId": "retake",
+            "text": "",
+            "seconds": 3.0,
+            "start": 1.0,
+            "angle": {
+              "azimuth": "to the right",
+              "elevation": "same height",
+              "distance": "same distance"
+            },
+            "room": {
+              "left": 0.15,
+              "right": 0.15,
+              "top": 0.0,
+              "bottom": 0.0
+            },
+            "job": null
+          },
+          {
+            "effectId": "upscale-4k",
+            "text": "",
+            "seconds": 4.0,
+            "start": 0.0,
+            "angle": {
+              "azimuth": "to the right",
+              "elevation": "same height",
+              "distance": "same distance"
+            },
+            "room": {
+              "left": 0.15,
+              "right": 0.15,
+              "top": 0.0,
+              "bottom": 0.0
+            },
+            "job": null
+          }
+        ],
+        "resolution": "1080p"
+      }
+    ]
+  },
+  "state": {
+    "02": {
+      "image": {
+        "generation_id": "gen-image-02",
+        "output": "C:/outputs/02.png"
+      }
+    },
+    "03": {
+      "image": {
+        "generation_id": "gen-image-03",
+        "output": "C:/outputs/03.png"
+      },
+      "approved_image": "C:/outputs/03.png",
+      "clip": {
+        "generation_id": "gen-clip-03",
+        "output": "C:/outputs/03.mp4"
+      },
+      "effects": [
+        {
+          "effect": "retake",
+          "generation_id": "gen-retake-03",
+          "output": null
+        }
+      ]
+    }
+  },
+  "doc_with_runs": {
+    "version": 1,
+    "ingredients": [
+      {
+        "id": "gardien",
+        "name": "Le gardien",
+        "description": "A weathered lighthouse keeper of about sixty.",
+        "images": [
+          {
+            "assetId": "asset-1"
+          },
+          {
+            "assetId": "asset-2"
+          }
+        ]
+      },
+      {
+        "id": "cave",
+        "name": "La cave",
+        "description": "A low vaulted concrete shelter.",
+        "images": []
+      }
+    ],
+    "style": "Cinematic, stormy Breton coast.",
+    "aspectRatio": "16:9",
+    "resolution": "720p",
+    "projectId": null,
+    "shots": [
+      {
+        "id": "02",
+        "description": "He looks out at the grey sea.",
+        "duration": 8,
+        "ingredientIds": ["gardien"],
+        "imageDetails": "",
+        "motion": "",
+        "negativePrompt": "",
+        "cameraMotion": "none",
+        "showFace": true,
+        "clipFromIngredients": false,
+        "clipModel": "ltx-2.5-fast",
+        "still": {
+          "generationId": "gen-image-02",
+          "assetId": "asset-3"
+        },
+        "approved": false,
+        "video": null,
+        "effects": [],
+        "resolution": null
+      },
+      {
+        "id": "03",
+        "description": "He climbs down the ladder into the cave.",
+        "duration": 5,
+        "ingredientIds": ["gardien", "cave"],
+        "imageDetails": "Seen from behind.",
+        "motion": "He climbs down slowly.",
+        "negativePrompt": "",
+        "cameraMotion": "dolly_in",
+        "showFace": false,
+        "clipFromIngredients": false,
+        "clipModel": "ltx-2.5-fast",
+        "still": {
+          "generationId": "gen-image-03",
+          "assetId": "asset-4"
+        },
+        "approved": true,
+        "video": {
+          "generationId": "gen-clip-03",
+          "assetId": "asset-5",
+          "fromStillAssetId": "asset-4",
+          "toStillAssetId": null
+        },
+        "effects": [
+          {
+            "effectId": "retake",
+            "text": "",
+            "seconds": 3.0,
+            "start": 1.0,
+            "angle": {
+              "azimuth": "to the right",
+              "elevation": "same height",
+              "distance": "same distance"
+            },
+            "room": {
+              "left": 0.15,
+              "right": 0.15,
+              "top": 0.0,
+              "bottom": 0.0
+            },
+            "job": {
+              "generationId": "gen-retake-03",
+              "assetId": null,
+              "fromAssetId": "asset-5"
+            }
+          },
+          {
+            "effectId": "upscale-4k",
+            "text": "",
+            "seconds": 4.0,
+            "start": 0.0,
+            "angle": {
+              "azimuth": "to the right",
+              "elevation": "same height",
+              "distance": "same distance"
+            },
+            "room": {
+              "left": 0.15,
+              "right": 0.15,
+              "top": 0.0,
+              "bottom": 0.0
+            },
+            "job": null
+          }
+        ],
+        "resolution": "1080p"
       }
     ]
   }

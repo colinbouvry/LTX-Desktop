@@ -24,6 +24,7 @@ from handlers.text_handler import TextHandler
 from handlers.video_generation_handler import VideoGenerationHandler
 from handlers.asset_handler import AssetHandler
 from handlers.queued_generation_handler import QueuedGenerationHandler
+from handlers.storyboard_finish_handler import StoryboardFinishHandler
 from handlers.storyboard_inbox_handler import StoryboardInboxHandler
 
 __all__ = [
@@ -43,6 +44,7 @@ __all__ = [
     "OutputsHandler",
     "RuntimePolicyHandler",
     "FeatureFlagsHandler",
+    "StoryboardFinishHandler",
     "StoryboardInboxHandler",
     "IcLoraHandler",
     "HuggingFaceAuthHandler",

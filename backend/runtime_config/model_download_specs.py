@@ -200,6 +200,12 @@ _FAST_LOCAL_RESOLUTIONS_DURATIONS: dict[LTXVideoGenResolution, LTXVideoGeneratio
     "1080p": _local_resolution_spec(
         fps_to_durations=_local_fps_durations((2, 3, 4, 5, 6, 8, 10, 20)),
     ),
+    # The first pass of the 4K canvas: it denoises 1920x1088 in one pass, like the
+    # second pass of 1080p. It keeps the 4K aspect ratios (no 21:9). Not offered for A2V.
+    "1088p": _local_resolution_spec(
+        fps_to_durations=_local_fps_durations((2, 3, 4, 5, 6, 8, 10, 20)),
+        aspect_ratios=_HIGH_RES_ASPECT_RATIOS,
+    ),
     # 1440p and 4K run long clips in overlapping windows (fast_chunking.py), so the
     # budget prices a window, not the clip.
     "1440p": _local_resolution_spec(

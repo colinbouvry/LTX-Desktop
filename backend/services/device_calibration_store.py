@@ -158,7 +158,7 @@ def _unchecked_history_row_factor(system: str, row: sqlite3.Row) -> float | None
     params = spec_obj.get("params") if _is_str_object_dict(spec_obj) else None
     resolution = params.get("resolution") if _is_str_object_dict(params) else None
     ic_lora = feature in IC_LORA_RECIPES
-    stage_2 = not (resolution in ("270p", "360p") or ic_lora)
+    stage_2 = not (resolution in ("270p", "360p", "1088p") or ic_lora)
     has_video_src = feature in ("retake", "extend", "motion-track", "revelio", "deblur", "video-guide") or (
         ic_lora and _is_str_object_dict(params) and params.get("duration") is None
     )

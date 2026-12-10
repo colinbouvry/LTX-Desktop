@@ -6,6 +6,7 @@ import {
   editIngredient,
   removeIngredient,
   setHdr,
+  setFinished,
   toggleShotIngredient,
   addTurnaroundViews,
   closeTurnaround,
@@ -15,6 +16,7 @@ import {
   editShot,
   emptyStoryboard,
   finishJob,
+  mergeStoryboardRuns,
   moveShot,
   parseStoryboardDoc,
   removeShot,
@@ -58,6 +60,7 @@ type StoryboardStore = {
   removeIngredient: (ingredientId: string) => void;
   toggleShotIngredient: (shotId: string, ingredientId: string) => void;
   setHdr: (shotId: string, fromAssetId: string, assetId: string) => void;
+  setFinished: (shotId: string, fromAssetId: string, assetId: string) => void;
   startTurnaround: (ingredientId: string, generationId: string, sourceAssetId: string, views: number) => void;
   addTurnaroundViews: (ingredientId: string, generationId: string, assetIds: string[]) => void;
   closeTurnaround: (ingredientId: string, generationId: string) => void;
@@ -81,6 +84,8 @@ type StoryboardStore = {
   toggleApproved: (shotId: string) => void;
   reset: () => void;
   replace: (doc: StoryboardDoc) => void;
+  /** Brings the runs of a storyboard the MCP server sent into this one (mergeStoryboardRuns). */
+  mergeRuns: (update: StoryboardDoc) => void;
 };
 
 /** The one storyboard of this device. It is saved on every change and read back at launch. */
@@ -99,6 +104,8 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
     toggleShotIngredient: (shotId, ingredientId) =>
       apply((doc) => toggleShotIngredient(doc, shotId, ingredientId)),
     setHdr: (shotId, fromAssetId, assetId) => apply((doc) => setHdr(doc, shotId, fromAssetId, assetId)),
+    setFinished: (shotId, fromAssetId, assetId) =>
+      apply((doc) => setFinished(doc, shotId, fromAssetId, assetId)),
     startTurnaround: (ingredientId, generationId, sourceAssetId, views) =>
       apply((doc) => startTurnaround(doc, ingredientId, generationId, sourceAssetId, views)),
     addTurnaroundViews: (ingredientId, generationId, assetIds) =>
@@ -122,6 +129,7 @@ export const useStoryboardStore = create<StoryboardStore>((set) => {
     toggleApproved: (shotId) => apply((doc) => toggleApproved(doc, shotId)),
     reset: () => apply(() => emptyStoryboard()),
     replace: (doc) => apply(() => doc),
+    mergeRuns: (update) => apply((doc) => mergeStoryboardRuns(doc, update).doc),
   };
 });
 

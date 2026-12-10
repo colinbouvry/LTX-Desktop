@@ -25,11 +25,14 @@ import { useStoryboardCatalogs } from "./storyboardCatalogs";
 import { useConfirmStoryboardAction } from "./useConfirmStoryboardAction";
 import {
   STORYBOARD_ASPECT_RATIOS,
+  STORYBOARD_FINISH_MODELS,
   STORYBOARD_RESOLUTIONS,
+  STORYBOARD_RESOLUTION_LABELS,
   effectsReadyToRun,
   finalClip,
   readStoryboardInbox,
   shotImages,
+  shotsNeedingFinish,
   shotsNeedingHdr,
   shotsNeedingStill,
   shotsReadyForVideo,
@@ -38,6 +41,7 @@ import {
   turnaroundTimes,
   turnaroundsToExtract,
   type StoryboardAspectRatio,
+  type StoryboardFinishSettings,
   type StoryboardResolution,
   type StoryboardShot,
 } from "./storyboardModel";
@@ -83,9 +87,14 @@ function useRecordFinishedJobs(generations: (Generation | undefined)[]) {
   }, [generations, finishJob]);
 }
 
+/** How often the open screen looks for something the MCP server sent. */
+const INBOX_POLL_MS = 4000;
+
 /**
- * Opens a storyboard the MCP server sent, when the screen opens or the window comes back.
- * The inbox is emptied as soon as it is read, whatever the answer: a second focus must not
+ * Takes what the MCP server sent: on opening, when the window comes back, and every few
+ * seconds while the screen is open. A full storyboard ("replace") opens after asking; an
+ * update only brings its images, clips and effect runs into the open shots, without asking.
+ * The inbox is emptied as soon as it is read, whatever the answer: a second look must not
  * ask again, and "Cancel" means keeping the current storyboard.
  */
 function useStoryboardInbox() {
@@ -102,6 +111,10 @@ function useStoryboardInbox() {
         await runtime.api.clearStoryboardInbox();
         const inbox = readStoryboardInbox(result.data);
         if (!inbox) return;
+        if (inbox.mode === "update") {
+          useStoryboardStore.getState().mergeRuns(inbox.doc);
+          return;
+        }
         const count = inbox.doc.shots.length;
         confirm(
           {
@@ -117,7 +130,11 @@ function useStoryboardInbox() {
     };
     void check();
     window.addEventListener("focus", check);
-    return () => window.removeEventListener("focus", check);
+    const poll = window.setInterval(() => void check(), INBOX_POLL_MS);
+    return () => {
+      window.removeEventListener("focus", check);
+      window.clearInterval(poll);
+    };
   }, [runtime.api, confirm]);
 }
 
@@ -193,13 +210,15 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
         // Read the shot again: its still may have changed while earlier creates ran.
         const current = store().doc.shots.find((candidate) => candidate.id === shot.id);
         if (!current) continue;
-        const request = toClipRequest(store().doc, current);
+        const request = toClipRequest(store().doc, current, variantId);
         const generation =
           request.kind === "audio-to-video"
             ? await createVoiceClip.mutateAsync(request.body)
             : request.kind === "multi-lora"
               ? await createMultiLora.mutateAsync(request.body)
-              : await createVideo.mutateAsync(request.body);
+              : request.kind === "ingredients"
+                ? await createStill.mutateAsync(request.body)
+                : await createVideo.mutateAsync(request.body);
         store().startVideo(current.id, generation.id);
       }
     });
@@ -304,10 +323,10 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
     const proceed = () =>
       void runBatch(async () => {
         const timelineClipsWithAssets = [];
-        for (const { shotId, generationId, assetId, hdr } of clips) {
+        for (const { shotId, generationId, assetId, ownAsset } of clips) {
           const shot = doc.shots.find((candidate) => candidate.id === shotId);
-          // An HDR version is an asset of its own, not the output of a queued run.
-          const output = hdr
+          // A finished or HDR version is an asset of its own, not the output of a queued run.
+          const output = ownAsset
             ? unwrapApiResult(await runtime.api.getAsset(assetId))
             : generationById.get(generationId)?.outputs.find((asset) => asset.id === assetId);
           if (!shot || !output) throw new Error("A clip is still loading. Try again in a moment.");
@@ -337,8 +356,9 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
 
   // HDR runs outside the queue: one clip at a time, and only when the GPU is free.
   const [hdrShotId, setHdrShotId] = useState<string | null>(null);
+  const [finishShotId, setFinishShotId] = useState<string | null>(null);
   const hdrPending = shotsNeedingHdr(doc);
-  const canMakeHdr = hdrShotId == null && !busy;
+  const canMakeHdr = hdrShotId == null && finishShotId == null && !busy;
 
   function makeHdr(shots: StoryboardShot[]) {
     if (shots.length === 0) return;
@@ -374,6 +394,52 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
         }
       }
     });
+  }
+
+  // Finishing (RIFE, Real-ESRGAN, HDR10) also runs outside the queue, one clip at a time.
+  const finishPending = shotsNeedingFinish(doc);
+  const canFinish = finishShotId == null && hdrShotId == null && !busy;
+
+  function makeFinish(shots: StoryboardShot[]) {
+    if (shots.length === 0) return;
+    void runBatch(async () => {
+      for (const shot of shots) {
+        const current = store().doc.shots.find((candidate) => candidate.id === shot.id);
+        const clip = current ? finalClip(store().doc, current) : null;
+        if (!current || !clip) continue;
+        const asset = generationById.get(clip.generationId)?.outputs.find((output) => output.id === clip.assetId);
+        if (!asset?.path) throw new Error("Finishing needs the clip's file on this computer.");
+        setFinishShotId(current.id);
+        try {
+          const settings = store().doc.finish;
+          const result = await runtime.api.finishStoryboardClip({
+            video_path: asset.path,
+            interpolate: settings.interpolate,
+            upscale: settings.upscale,
+            hdr10: settings.hdr10,
+            model: settings.model,
+            grain: settings.grain,
+          });
+          if (!result.ok && /already in progress/i.test(result.error.message)) {
+            throw new Error("The GPU is busy. Wait for the running generations to finish, then try again.");
+          }
+          if (!result.ok && /FINISH_TOOLS_MISSING/.test(`${result.error.code ?? ""} ${result.error.message}`)) {
+            throw new Error(
+              "Finishing needs rife-ncnn-vulkan and realesrgan-ncnn-vulkan. Put them in C:\\rife and C:\\rife\\realesrgan, or set LTX_RIFE_DIR and LTX_REALESRGAN_DIR.",
+            );
+          }
+          const finished = unwrapApiResult(result);
+          const finishedAsset = unwrapApiResult(await runtime.api.ingestAsset({ path: finished.video_path }));
+          store().setFinished(current.id, clip.assetId, finishedAsset.id);
+        } finally {
+          setFinishShotId(null);
+        }
+      }
+    });
+  }
+
+  function updateFinish(patch: Partial<StoryboardFinishSettings>) {
+    store().update({ finish: { ...store().doc.finish, ...patch } });
   }
 
   function newStoryboard() {
@@ -443,10 +509,67 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
                 >
                   {STORYBOARD_RESOLUTIONS.map((resolution) => (
                     <option key={resolution} value={resolution}>
-                      {resolution}
+                      {STORYBOARD_RESOLUTION_LABELS[resolution]}
                     </option>
                   ))}
                 </select>
+              </label>
+              <label className={styles.inlineSetting}>
+                <Text as="span" variant="body" size="sm" className={formStyles.fieldLabel}>
+                  Finish
+                </Text>
+                <select
+                  className={styles.select}
+                  value={doc.finish.upscale}
+                  onChange={(event) => updateFinish({ upscale: Number(event.target.value) === 1 ? 1 : 2 })}
+                >
+                  <option value={2}>Twice the size</option>
+                  <option value={1}>Same size</option>
+                </select>
+                <select
+                  className={styles.select}
+                  value={doc.finish.model}
+                  disabled={doc.finish.upscale === 1}
+                  onChange={(event) =>
+                    updateFinish({ model: event.target.value as StoryboardFinishSettings["model"] })
+                  }
+                >
+                  {STORYBOARD_FINISH_MODELS.map((model) => (
+                    <option key={model} value={model}>
+                      {model === "realesrgan-x4plus" ? "Photo detail (slow)" : "Smooth (fast)"}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label className={styles.inlineSetting}>
+                <input
+                  type="checkbox"
+                  checked={doc.finish.interpolate}
+                  onChange={(event) => updateFinish({ interpolate: event.target.checked })}
+                />
+                <Text as="span" variant="body" size="sm">
+                  Twice the frame rate
+                </Text>
+              </label>
+              <label className={styles.inlineSetting}>
+                <input
+                  type="checkbox"
+                  checked={doc.finish.hdr10}
+                  onChange={(event) => updateFinish({ hdr10: event.target.checked })}
+                />
+                <Text as="span" variant="body" size="sm">
+                  HDR10 file
+                </Text>
+              </label>
+              <label className={styles.inlineSetting}>
+                <input
+                  type="checkbox"
+                  checked={doc.finish.grain > 0}
+                  onChange={(event) => updateFinish({ grain: event.target.checked ? 6 : 0 })}
+                />
+                <Text as="span" variant="body" size="sm">
+                  Film grain
+                </Text>
               </label>
             </div>
 
@@ -495,6 +618,23 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
                   isLoading={hdrShotId != null}
                   disabled={hdrPending.length === 0 || !canMakeHdr}
                   onClick={() => makeHdr(hdrPending)}
+                />
+              ) : null}
+              {runtime.sendClipsToTimeline ? (
+                <Button
+                  appearance="neutral"
+                  hierarchy="secondary"
+                  size="md"
+                  label={
+                    finishShotId != null
+                      ? "Finishing…"
+                      : finishPending.length > 0
+                        ? `Finish ${finishPending.length} clip${finishPending.length > 1 ? "s" : ""}`
+                        : "Finish clips"
+                  }
+                  isLoading={finishShotId != null}
+                  disabled={finishPending.length === 0 || !canFinish}
+                  onClick={() => makeFinish(finishPending)}
                 />
               ) : null}
               {runtime.sendClipsToTimeline ? (
@@ -564,6 +704,9 @@ function StoryboardBoard({ controls }: { controls: CatalogGenerateControls }) {
                   hdrRunning={hdrShotId === shot.id}
                   canMakeHdr={runtime.sendClipsToTimeline != null && canMakeHdr}
                   onMakeHdr={() => makeHdr([shot])}
+                  finishRunning={finishShotId === shot.id}
+                  canFinish={runtime.sendClipsToTimeline != null && canFinish}
+                  onFinish={() => makeFinish([shot])}
                 />
               ))}
             </div>

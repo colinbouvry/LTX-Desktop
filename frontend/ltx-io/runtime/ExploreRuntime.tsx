@@ -46,6 +46,7 @@ export type ExploreApi = Pick<
   | "createKeyframes"
   | "createMultiLora"
   | "convertToHdr"
+  | "finishStoryboardClip"
   | "createLoraRecipe"
   | "createCustomLora"
   // Custom LoRA. List works on both hosts. Import, delete, and putting weights back exist on Desktop only.

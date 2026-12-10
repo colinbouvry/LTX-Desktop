@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 AspectRatio = Literal["21:9", "16:9", "3:2", "4:3", "1:1", "4:5", "9:16"]
-Resolution = Literal["270p", "360p", "540p", "720p", "1080p", "1440p", "2160p"]
+Resolution = Literal["270p", "360p", "540p", "720p", "1080p", "1088p", "1440p", "2160p"]
 Fps = Literal[24, 25, 48, 50]
 ResponseFormat = Literal["markdown", "json"]
 

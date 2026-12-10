@@ -410,8 +410,14 @@ export async function startPythonBackend({ askUser = true }: { askUser?: boolean
       pythonArgs = isDev ? ['-Xfrozen_modules=off', '-u', mainPy] : ['-u', mainPy]
     }
 
-    // Generate auth token and admin token for this backend session
-    authToken = crypto.randomBytes(32).toString('base64url')
+    // Generate auth token and admin token for this backend session. In dev only,
+    // LTX_DEV_AUTH_TOKEN fixes the auth token so a local tool (the MCP server) can share
+    // this backend and its queue with the app instead of running a second one.
+    const devAuthToken = isDev ? process.env.LTX_DEV_AUTH_TOKEN?.trim() : undefined
+    if (devAuthToken) {
+      logger.warn('Using the fixed backend auth token from LTX_DEV_AUTH_TOKEN (dev only)')
+    }
+    authToken = devAuthToken || crypto.randomBytes(32).toString('base64url')
     adminToken = crypto.randomBytes(32).toString('base64url')
 
     pythonProcess = spawn(pythonPath, pythonArgs, {

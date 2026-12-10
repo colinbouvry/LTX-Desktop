@@ -1,6 +1,9 @@
 import { Button } from "@ds/Button/Button";
 import { Text } from "@ds/Text/Text";
-import { ArrowDown, ArrowUp, Copy, Trash2 } from "lucide-react";
+import { ArrowDown, ArrowUp, Copy, Maximize2, Trash2 } from "lucide-react";
+import { useState } from "react";
+
+import type { ExploreAsset } from "@/lib/explore-contract";
 
 import { VideoPlayer } from "../../components/VideoView/VideoPlayer";
 import { useAsset } from "../../hooks/useAsset";
@@ -8,12 +11,14 @@ import { staticFailureNotice } from "../../lib/staticFailureNotices";
 import type { Generation } from "../../lib/resultsFeedModel";
 import { isInFlightGeneration } from "../../lib/resultsFeedModel";
 import { useExploreRuntime } from "../../runtime/ExploreRuntime";
+import { AssetsLightbox } from "../Assets/AssetsLightbox";
 import formStyles from "../Feature/FeatureFormView.module.scss";
 import { ShotOptions } from "./ShotOptions";
 import type { StoryboardCatalogs } from "./storyboardCatalogs";
 import {
   STORYBOARD_SHOT_DURATIONS,
   finalClip,
+  finishedClip,
   hdrClip,
   isVideoStale,
   shotImages,
@@ -71,6 +76,9 @@ export function ShotCard({
   hdrRunning,
   canMakeHdr,
   onMakeHdr,
+  finishRunning,
+  canFinish,
+  onFinish,
 }: {
   doc: StoryboardDoc;
   index: number;
@@ -95,6 +103,9 @@ export function ShotCard({
   hdrRunning: boolean;
   canMakeHdr: boolean;
   onMakeHdr: () => void;
+  finishRunning: boolean;
+  canFinish: boolean;
+  onFinish: () => void;
 }) {
   const runtime = useExploreRuntime();
   const ownStillId = shot.still != null && shot.still.generationId == null ? shot.still.assetId : null;
@@ -117,12 +128,22 @@ export function ShotCard({
   const video = jobView(videoGeneration, shot.video != null, "Making the clip…");
   const stillUrl = stillOutput ? runtime.mediaUrlForAsset(stillOutput) : null;
   const videoUrl = videoOutput ? runtime.mediaUrlForAsset(videoOutput) : null;
+  // The image and the clip, shown large on a click; the arrows step from one to the other.
+  const previewItems = [stillUrl ? stillOutput : undefined, videoUrl ? videoOutput : undefined]
+    .filter((asset): asset is ExploreAsset => asset != null)
+    .map((asset) => ({ ...asset, in_use: true }));
+  const [previewIndex, setPreviewIndex] = useState<number | null>(null);
+  const openPreview = (asset: ExploreAsset | undefined) => {
+    const index = previewItems.findIndex((item) => item.id === asset?.id);
+    if (index >= 0) setPreviewIndex(index);
+  };
   const stillRunning = still.kind === "running";
   const videoRunning = video.kind === "running";
   const stale = isVideoStale(shot, doc);
   const hasDescription = shot.description.trim() !== "";
   const hasImages = shotImages(doc, shot).length > 0;
   const hdr = hdrClip(doc, shot);
+  const finished = finishedClip(doc, shot);
   const inShot = new Set(shotIngredients(doc, shot).map((ingredient) => ingredient.id));
   const imageCount = shotImages(doc, shot).length;
   const effectsPending = shot.effects.length > 0 && video.kind === "done" && !stale && final == null;
@@ -226,7 +247,15 @@ export function ShotCard({
       <div className={styles.shotMedia}>
         <div className={styles.mediaSlot}>
           {stillUrl ? (
-            <img src={stillUrl} alt={`Shot ${index + 1}`} className={styles.mediaFill} />
+            <button
+              type="button"
+              className={styles.mediaButton}
+              aria-label={`Show the image of shot ${index + 1} large`}
+              title="Show large"
+              onClick={() => openPreview(stillOutput)}
+            >
+              <img src={stillUrl} alt={`Shot ${index + 1}`} className={styles.mediaFill} />
+            </button>
           ) : (
             <Text as="span" variant="body" size="sm" className={styles.mediaPlaceholder}>
               {still.kind === "running"
@@ -239,7 +268,18 @@ export function ShotCard({
         </div>
         <div className={styles.mediaSlot}>
           {videoUrl ? (
-            <VideoPlayer src={videoUrl} label={`Shot ${index + 1} clip`} />
+            <>
+              <VideoPlayer src={videoUrl} label={`Shot ${index + 1} clip`} />
+              <button
+                type="button"
+                className={styles.enlargeButton}
+                aria-label={`Show the clip of shot ${index + 1} large`}
+                title="Show large"
+                onClick={() => openPreview(videoOutput)}
+              >
+                <Maximize2 size={14} />
+              </button>
+            </>
           ) : (
             <Text as="span" variant="body" size="sm" className={styles.mediaPlaceholder}>
               {video.kind === "running"
@@ -255,6 +295,15 @@ export function ShotCard({
           )}
         </div>
       </div>
+      {previewIndex !== null && previewItems.length > 0 ? (
+        <AssetsLightbox
+          items={previewItems}
+          activeAssetId={previewItems[Math.min(previewIndex, previewItems.length - 1)].id}
+          activeIndex={Math.min(previewIndex, previewItems.length - 1)}
+          onActiveIndexChange={setPreviewIndex}
+          onClose={() => setPreviewIndex(null)}
+        />
+      ) : null}
 
       <ShotOptions
         doc={doc}
@@ -305,6 +354,17 @@ export function ShotCard({
             isLoading={hdrRunning}
             disabled={hdr != null || hdrRunning || !canMakeHdr || final == null}
             onClick={onMakeHdr}
+          />
+        ) : null}
+        {canFinish || finishRunning || finished ? (
+          <Button
+            appearance="neutral"
+            hierarchy="secondary"
+            size="sm"
+            label={finishRunning ? "Finishing…" : finished ? "Finished" : "Finish"}
+            isLoading={finishRunning}
+            disabled={finished != null || finishRunning || !canFinish || final == null}
+            onClick={onFinish}
           />
         ) : null}
       </div>

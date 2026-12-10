@@ -277,8 +277,11 @@ class PromptEnhancementHandler(StateHandlerBase):
             validate_image_file(path)
         if sheet_path is not None and Path(sheet_path).is_file():
             return [reference_sheet_still(sheet_path)]
+        # 1088p (the 4K first pass) is a 1920x1088 frame, the sheet's 1080p canvas.
         canvas = denoise_canvas_for(
-            resolution or "720p", aspect_ratio or "16:9", name=UNNAMED_RECIPE
+            "1080p" if resolution == "1088p" else resolution or "720p",
+            aspect_ratio or "16:9",
+            name=UNNAMED_RECIPE,
         )
         try:
             sheet = ensure_reference_sheet(

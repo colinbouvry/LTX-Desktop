@@ -1924,6 +1924,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/storyboard/finish": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Route Storyboard Finish
+         * @description RIFE, Real-ESRGAN and an HDR10 encode of one 1080p clip, on this computer.
+         */
+        post: operations["route_storyboard_finish_api_storyboard_finish_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/storyboard/inbox": {
         parameters: {
             query?: never;
@@ -2513,7 +2533,7 @@ export interface components {
              * Resolution
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Window Frames */
             window_frames: number;
             /** Windows */
@@ -2546,7 +2566,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -2883,7 +2903,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -2914,7 +2934,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /**
              * Scale
              * @default 1
@@ -3112,7 +3132,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /**
              * Pipeline
              * @enum {string}
@@ -3164,7 +3184,7 @@ export interface components {
              * Resolution
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Shortfall Kind */
             shortfall_kind?: ("total" | "free") | null;
             /** Unmeasured Basis */
@@ -3208,7 +3228,7 @@ export interface components {
              * Resolution
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Shortfall Kind */
             shortfall_kind?: ("total" | "free") | null;
             /** Unmeasured Basis */
@@ -3441,7 +3461,7 @@ export interface components {
             provider: "local" | "api";
             replacedWindow?: components["schemas"]["ReplacedWindow"] | null;
             /** Resolution */
-            resolution?: ("270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p") | null;
+            resolution?: ("270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p") | null;
             /** Videoassetid */
             videoAssetId?: string | null;
             /** Videopath */
@@ -3482,7 +3502,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
         };
         /** EstimateVideoResponse */
         EstimateVideoResponse: {
@@ -3520,7 +3540,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -3632,7 +3652,7 @@ export interface components {
              * Resolution
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             risk?: components["schemas"]["GenerationRisk"] | null;
             /**
              * Tight
@@ -3834,7 +3854,7 @@ export interface components {
         /** GenerateVideoModelsSpecsResponse */
         GenerateVideoModelsSpecsResponse: {
             /** Active Offering */
-            active_offering?: ("ltx-2.3-fast" | "ltx-2.5-fast") | null;
+            active_offering?: ("ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro") | null;
             /** Api Models */
             api_models: components["schemas"]["LTXVideoGenerationModelSpecItem"][];
             /**
@@ -3935,7 +3955,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Seed */
             seed?: number | null;
         };
@@ -4694,7 +4714,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /**
              * Resolution
              * @enum {string}
@@ -4806,7 +4826,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -5013,7 +5033,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -5068,7 +5088,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -5184,7 +5204,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -5215,7 +5235,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Seed */
             seed?: number | null;
         };
@@ -5396,7 +5416,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -5427,7 +5447,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Seed */
             seed?: number | null;
         };
@@ -5743,7 +5763,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -5774,7 +5794,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /**
              * Scale
              * @default 1
@@ -6060,7 +6080,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -6091,7 +6111,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Seed */
             seed?: number | null;
         };
@@ -6449,7 +6469,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -6699,6 +6719,57 @@ export interface components {
             /** Status */
             status: string;
         };
+        /**
+         * StoryboardFinishRequest
+         * @description Finish a 1080p clip on this computer: RIFE frames, Real-ESRGAN size, an HDR10 encode.
+         */
+        StoryboardFinishRequest: {
+            /**
+             * Grain
+             * @default 0
+             */
+            grain: number;
+            /**
+             * Hdr10
+             * @default true
+             */
+            hdr10: boolean;
+            /**
+             * Interpolate
+             * @default true
+             */
+            interpolate: boolean;
+            /**
+             * Model
+             * @default realesrgan-x4plus
+             * @enum {string}
+             */
+            model: "realesrgan-x4plus" | "realesr-animevideov3";
+            /**
+             * Upscale
+             * @default 2
+             * @enum {integer}
+             */
+            upscale: 1 | 2;
+            /** Video Path */
+            video_path: string;
+        };
+        /** StoryboardFinishResponse */
+        StoryboardFinishResponse: {
+            /** Fps */
+            fps: number;
+            /** Height */
+            height: number;
+            /**
+             * Status
+             * @constant
+             */
+            status: "complete";
+            /** Video Path */
+            video_path: string;
+            /** Width */
+            width: number;
+        };
         /** SuggestGapPromptRequest */
         SuggestGapPromptRequest: {
             /** Afterframe */
@@ -6878,7 +6949,7 @@ export interface components {
              * Model
              * @enum {string}
              */
-            model: "ltx-2.3-fast" | "ltx-2.5-fast";
+            model: "ltx-2.3-fast" | "ltx-2.5-fast" | "ltx-2.5-pro";
             /** Nagalpha */
             nagAlpha?: number | null;
             /** Nagscale */
@@ -6909,7 +6980,7 @@ export interface components {
              * @default 1080p
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /** Seed */
             seed?: number | null;
         };
@@ -7015,7 +7086,7 @@ export interface components {
              * Resolution
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /**
              * Tier
              * @enum {string}
@@ -7055,7 +7126,7 @@ export interface components {
              * Resolution
              * @enum {string}
              */
-            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1440p" | "2160p";
+            resolution: "270p" | "360p" | "540p" | "720p" | "1080p" | "1088p" | "1440p" | "2160p";
             /**
              * Tier
              * @enum {string}
@@ -12043,6 +12114,48 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["DashboardSnapshot"];
+                };
+            };
+            /** @description Client Error */
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPErrorResponse"];
+                };
+            };
+            /** @description Server Error */
+            "5XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPErrorResponse"];
+                };
+            };
+        };
+    };
+    route_storyboard_finish_api_storyboard_finish_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StoryboardFinishRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StoryboardFinishResponse"];
                 };
             };
             /** @description Client Error */

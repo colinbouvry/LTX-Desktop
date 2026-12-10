@@ -81,6 +81,8 @@ TWO_PASS_PIXELS_16_9: dict[LTXVideoGenResolution, tuple[int, int]] = {
 _STAGE1_PARENT: dict[LTXVideoGenResolution, LTXVideoGenResolution] = {
     "270p": "540p",
     "360p": "720p",
+    # The 4K first pass: about 1080p of real detail, without the costly second pass.
+    "1088p": "2160p",
 }
 
 # A2V finishes both passes, so these are the picture, not the text-to-video parent.

@@ -2,7 +2,11 @@ import type { components } from "../../../generated/backend-openapi";
 
 import {
   clipFrames,
+  audioClipResolution,
+  imageResolution,
   imageLoras,
+  ingredientsClipImages,
+  ingredientsClipPrompt,
   shotImages,
   stillPrompt,
   turnaroundPrompt,
@@ -64,7 +68,7 @@ export function toStillCreateBody(
       negativePrompt: joinNegative(STILL_NEGATIVE, shot.negativePrompt),
       model: STORYBOARD_MODEL,
       aspectRatio: doc.aspectRatio,
-      resolution: shot.resolution ?? doc.resolution,
+      resolution: imageResolution(shot.resolution ?? doc.resolution),
       // The backend stores a still as its own short run whatever this says.
       duration: 3,
       fps: STILL_FPS,
@@ -83,16 +87,47 @@ export function toStillCreateBody(
 /** The clip of an approved shot, by the route its settings need. */
 export type ClipRequest =
   | { kind: "image-to-video"; body: CreateImageToVideoRequest }
+  | { kind: "ingredients"; body: CreateIcLoraSheetRequest }
   | { kind: "multi-lora"; body: CreateMultiLoraRequest }
   | { kind: "audio-to-video"; body: CreateAudioToVideoRequest };
 
 /**
  * A voice makes an audio-to-video clip from the still (it takes no LoRA and no end image).
+ * "Clip from the ingredients" makes an Ingredients clip: the photos and the still guide it.
  * LoRAs make a multi-LoRA clip. Otherwise it is a plain image-to-video clip.
  */
-export function toClipRequest(doc: StoryboardDoc, shot: StoryboardShot): ClipRequest {
+export function toClipRequest(doc: StoryboardDoc, shot: StoryboardShot, variantId = ""): ClipRequest {
   const { start, end } = clipFrames(doc, shot);
   if (start == null) throw new Error("This shot has no image yet.");
+  if (shot.clipFromIngredients && shot.voice == null) {
+    const images = ingredientsClipImages(doc, shot);
+    if (images.length < 2) throw new Error("A clip from the ingredients needs the shot's photos.");
+    return {
+      kind: "ingredients",
+      body: {
+        contract_version: 1,
+        inputs: { images },
+        params: {
+          prompt: ingredientsClipPrompt(doc, shot),
+          negativePrompt: joinNegative(STILL_NEGATIVE, shot.negativePrompt),
+          // The only model with the Ingredients IC-LoRA, whatever the shot's clip model is.
+          model: STORYBOARD_MODEL,
+          aspectRatio: doc.aspectRatio,
+          resolution: imageResolution(shot.resolution ?? doc.resolution),
+          duration: shot.duration,
+          fps: shot.fps,
+          audioMode: "off",
+          scale: shot.imageStrength,
+          lipSyncModel: "fast",
+          output: "video",
+          extraLoras: imageLoras(shot).map(loraChoice),
+          ...(shot.clipSeed != null ? { seed: shot.clipSeed } : {}),
+          ...(variantId ? { variantId } : {}),
+          promptProvenance: "typed",
+        },
+      },
+    };
+  }
   if (shot.endOnNextShot && shot.voice == null && end == null) {
     throw new Error("The next shot has no image yet to end on.");
   }
@@ -114,7 +149,7 @@ export function toClipRequest(doc: StoryboardDoc, shot: StoryboardShot): ClipReq
       body: {
         contract_version: 1,
         inputs: { audio: { assetId: shot.voice.assetId }, startFrame: { assetId: start } },
-        params: common,
+        params: { ...common, resolution: audioClipResolution(common.resolution) },
       },
     };
   }
@@ -245,7 +280,7 @@ export function toEffectRequest(
   const common = {
     negativePrompt: shot.negativePrompt.trim(),
     model: STORYBOARD_MODEL,
-    resolution: shot.resolution ?? doc.resolution,
+    resolution: imageResolution(shot.resolution ?? doc.resolution),
     ...(variantId ? { variantId } : {}),
   };
   if (effectId === "camera-angle") {
@@ -297,7 +332,7 @@ export function toEffectRequest(
         prompt: prompt.filter(Boolean).join(" "),
         negativePrompt: shot.negativePrompt.trim(),
         model: STORYBOARD_MODEL,
-        resolution: effectId === "upscale-4k" ? "2160p" : (shot.resolution ?? doc.resolution),
+        resolution: effectId === "upscale-4k" ? "2160p" : imageResolution(shot.resolution ?? doc.resolution),
         ...(variantId ? { variantId } : {}),
         promptProvenance: "typed",
       },
@@ -322,7 +357,7 @@ export function toTurnaroundCreateBody(
       negativePrompt: "camera movement, zoom, cut, extra people, distorted face, morphing, blurry",
       model: STORYBOARD_MODEL,
       aspectRatio: "auto",
-      resolution: doc.resolution,
+      resolution: imageResolution(doc.resolution),
       duration: TURNAROUND_SECONDS,
       fps: 24,
       cameraMotion: "static",
