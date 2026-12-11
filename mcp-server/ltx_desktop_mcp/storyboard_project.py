@@ -468,8 +468,12 @@ def effect_step(step: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-def shot_runs(shot: Shot, entry: Any, run_assets: dict[str, str]) -> dict[str, Any]:
-    """A shot's still, approval, clip and effect steps in the app's terms, from its state entry.
+def shot_runs(
+    shot: Shot, entry: Any, run_assets: dict[str, str], finished_output: str | None = None
+) -> dict[str, Any]:
+    """A shot's still, approval, clip, effect steps and finished clip in the app's terms.
+
+    ``finished_output`` is the finishing step's file of the shot's final clip, when it has one.
 
     The still is the approved image when there is one (its 4K remake while that is current),
     else the last image run (still running or done). The clip only counts once an image is approved, and each effect run
@@ -515,7 +519,10 @@ def shot_runs(shot: Shot, entry: Any, run_assets: dict[str, str]) -> dict[str, A
         }
         source = step["job"]["assetId"]
 
-    return {"still": still, "approved": bool(approved_path), "video": video, "effects": effects}
+    finished = None
+    if source is not None and finished_output and finished_output in run_assets:
+        finished = {"fromAssetId": source, "assetId": run_assets[finished_output]}
+    return {"still": still, "approved": bool(approved_path), "video": video, "effects": effects, "finished": finished}
 
 
 def storyboard_doc(
@@ -523,14 +530,17 @@ def storyboard_doc(
     asset_ids: dict[Path, str],
     state: dict[str, Any] | None = None,
     run_assets: dict[str, str] | None = None,
+    finished: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """The app's StoryboardDoc (version 1) of the film, with the photos' asset ids.
 
     With the film's state file and the asset ids of its run files (run_paths), each shot
-    also carries the images, approvals, clips and effect runs already made.
+    also carries the images, approvals, clips and effect runs already made; ``finished``
+    gives, by shot id, the finishing step's file of its clip (its asset in run_assets).
     """
     state = state or {}
     run_assets = run_assets or {}
+    finished = finished or {}
     return {
         "version": 1,
         "ingredients": [
@@ -560,7 +570,7 @@ def storyboard_doc(
                 "showFace": shot.show_face,
                 "clipFromIngredients": shot.clip_from_ingredients,
                 "clipModel": shot_clip_model(manifest, shot),
-                **shot_runs(shot, state.get(shot.id), run_assets),
+                **shot_runs(shot, state.get(shot.id), run_assets, finished.get(shot.id)),
             }
             for shot in manifest.shots
         ],

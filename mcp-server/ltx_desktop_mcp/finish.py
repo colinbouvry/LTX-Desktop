@@ -55,8 +55,12 @@ _XP = (
     "hdr10=1:hdr10-opt=1:repeat-headers=1:colorprim=bt2020:transfer=smpte2084:colormatrix=bt2020nc:"
     "master-display=G(8500,39850)B(6550,2300)R(35400,14600)WP(15635,16450)L(10000000,50):max-cll=1000,400"
 )
+# The frames are untagged RGB PNGs: made Rec.709 video first, and said so (setparams), or
+# zscale finds "no path between colorspaces".
+_TO_709 = "scale=out_color_matrix=bt709:out_range=tv,format=yuv444p"
 _HDR_FILTER = (
-    "format=rgb48,zscale=tin=bt709:pin=bt709:t=linear:npl=100,"
+    "format=yuv444p10le,setparams=color_primaries=bt709:color_trc=bt709:colorspace=bt709:range=tv,"
+    "zscale=t=linear:npl=100,format=gbrpf32le,"
     "zscale=p=bt2020:t=smpte2084:m=bt2020nc:r=tv,format=yuv420p10le"
 )
 # Effects whose output is not a 1080p clip to finish.
@@ -233,7 +237,7 @@ def commands(
         if settings.interpolate:
             steps.append([str(tools.rife), "-i", str(last), "-o", str(frames_mid), "-m", settings.rife_model, "-g", "0"])
             last, pattern, first = frames_mid, "%08d.png", "1"
-        return [*steps, _encode(ffmpeg, last, pattern, first, out_rate, filters, dest, settings)]
+        return [*steps, _encode(ffmpeg, last, pattern, first, out_rate, filters, dest, settings, source)]
     steps = [[*ffmpeg, "-i", str(source), "-an", str(frames_in / "%08d.png")]]
     last = frames_in
     if settings.interpolate:
@@ -248,7 +252,7 @@ def commands(
         last = frames_up
         if model_scale != 2:
             filters.append(f"scale={width * 2}:{height * 2}:flags=lanczos")
-    steps.append(_encode(ffmpeg, last, "%08d.png", "1", out_rate, filters, dest, settings))
+    steps.append(_encode(ffmpeg, last, "%08d.png", "1", out_rate, filters, dest, settings, source))
     return steps
 
 
@@ -278,19 +282,25 @@ def _seedvr2_steps(
 
 def _encode(
     ffmpeg: list[str], frames: Path, pattern: str, first: str, rate: str, filters: list[str], dest: Path,
-    settings: Settings,
+    settings: Settings, source: Path,
 ) -> list[str]:
-    """The HEVC 10-bit encode of the frames, with the grain and the HDR10 tags the settings ask for."""
+    """The HEVC 10-bit encode of the frames, with the grain and the HDR10 tags the settings ask for.
+
+    The source's sound (LTX makes one with every clip) is copied as it is, when it has one.
+    """
     filters = list(filters)
+    if settings.grain or settings.hdr10:
+        filters.append(_TO_709)
     if settings.grain:
-        filters.append(f"format=yuv444p,noise=c0s={settings.grain}:c0f=t")
+        filters.append(f"noise=c0s={settings.grain}:c0f=t")
     if settings.hdr10:
         filters.append(_HDR_FILTER)
         color = ["-pix_fmt", "yuv420p10le", "-color_primaries", "bt2020", "-color_trc", "smpte2084",
                  "-colorspace", "bt2020nc", "-x265-params", _XP]
     else:
         color = ["-pix_fmt", "yuv420p10le"]
-    encode = [*ffmpeg, "-framerate", rate, "-start_number", first, "-i", str(frames / pattern)]
+    encode = [*ffmpeg, "-framerate", rate, "-start_number", first, "-i", str(frames / pattern), "-i", str(source)]
+    encode += ["-map", "0:v", "-map", "1:a?", "-c:a", "copy"]
     if filters:
         encode += ["-vf", ",".join(filters)]
     return [*encode, "-c:v", "libx265", "-crf", str(settings.crf), "-preset", "slow", *color, "-tag:v", "hvc1", str(dest)]
@@ -354,6 +364,30 @@ def work(manifest_path: Path, wait_seconds: float = 30.0) -> None:
     folder = finish_dir(manifest_path)
     folder.mkdir(exist_ok=True)
     log = folder / "finish.log"
+    lock = folder / _WORKER_PID
+    holder = _read_pid(lock)
+    # start_worker wrote the pid it started; on Windows that may be a launcher, our parent.
+    if holder is not None and holder not in (os.getpid(), os.getppid()) and _pid_exists(holder):
+        return  # another worker is at work, or waiting for the LTX queue
+    lock.write_text(str(os.getpid()), encoding="utf-8")
+    try:
+        _work(manifest_path, state_path, folder, log, wait_seconds)
+    finally:
+        if _read_pid(lock) == os.getpid():
+            lock.unlink(missing_ok=True)
+
+
+_WORKER_PID = "worker.pid"
+
+
+def _read_pid(path: Path) -> int | None:
+    try:
+        return int(path.read_text(encoding="utf-8").strip())
+    except (OSError, ValueError):
+        return None
+
+
+def _work(manifest_path: Path, state_path: Path, folder: Path, log: Path, wait_seconds: float) -> None:
     settings = manifest_settings(manifest_path)
     tools = find_tools(settings)
     while True:
@@ -378,8 +412,12 @@ def work(manifest_path: Path, wait_seconds: float = 30.0) -> None:
         write_finish_state(state_path, state)
 
 
-def worker_alive(state: dict[str, Any]) -> bool:
-    """A shot is running under a process that still exists."""
+def worker_alive(state: dict[str, Any], folder: Path | None = None) -> bool:
+    """A worker exists: its pid file in ``folder`` names a live process (it may be waiting for
+    the LTX queue), or a shot is running under a process that still exists."""
+    holder = _read_pid(folder / _WORKER_PID) if folder is not None else None
+    if holder is not None and _pid_exists(holder):
+        return True
     for entry in state.values():
         pid = entry.get("pid")
         if entry.get("status") == "running" and isinstance(pid, int) and _pid_exists(pid):
@@ -389,8 +427,12 @@ def worker_alive(state: dict[str, Any]) -> bool:
 
 def _pid_exists(pid: int) -> bool:
     if sys.platform == "win32":
-        out = subprocess.run(["tasklist", "/FI", f"PID eq {pid}", "/NH"], capture_output=True, text=True, check=False)
-        return str(pid) in out.stdout
+        # CSV names the pid in quotes: an exact match. The console's code page may not be UTF-8.
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", check=False,
+        )
+        return f'"{pid}"' in (out.stdout or "")
     try:
         os.kill(pid, 0)
     except OSError:
@@ -406,11 +448,13 @@ def start_worker(manifest_path: Path) -> None:
     if sys.platform == "win32":
         flags = subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS | subprocess.CREATE_NO_WINDOW
     with (folder / "worker.log").open("a", encoding="utf-8") as handle:
-        subprocess.Popen(
+        process = subprocess.Popen(
             [sys.executable, "-m", "ltx_desktop_mcp.finish", str(manifest_path)],
             stdout=handle, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
             creationflags=flags, close_fds=True,
         )
+    # Written now, so a second call before the worker writes its own sees it.
+    (folder / _WORKER_PID).write_text(str(process.pid), encoding="utf-8")
 
 
 if __name__ == "__main__":

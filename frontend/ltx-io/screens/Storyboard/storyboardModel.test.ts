@@ -490,6 +490,21 @@ describe("storyboard model", () => {
     assert.equal(readStoryboardInbox({ doc: manifestExample.doc })?.mode, "replace");
   });
 
+  it("brings the finished clip an MCP update sends, which the timeline then takes", () => {
+    const open = boardWithClips(["a"]);
+    const clip = open.shots[0].video?.assetId ?? "";
+    const update = { ...open, shots: open.shots.map((shot) => ({ ...shot, finished: { fromAssetId: clip, assetId: "4k" } })) };
+
+    const { doc, changed } = mergeStoryboardRuns(open, update);
+
+    assert.equal(changed, 1);
+    assert.equal(timelineClips(doc)[0].assetId, "4k");
+    assert.equal(timelineClips(doc)[0].ownAsset, true);
+    // An update without one keeps the finished clip the board has.
+    const plain = { ...open, shots: open.shots.map((shot) => ({ ...shot, finished: null })) };
+    assert.equal(mergeStoryboardRuns(doc, plain).doc.shots[0].finished?.assetId, "4k");
+  });
+
   it("opens the images, clip and effect runs an MCP storyboard brings", () => {
     const doc = parseStoryboardDoc(JSON.stringify(manifestExample.doc_with_runs));
     const [first, second] = doc.shots;

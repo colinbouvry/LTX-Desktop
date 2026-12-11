@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -69,8 +72,15 @@ async def test_finish_step_marks_the_shots_and_starts_one_worker(backend, tmp_pa
         encoding="utf-8",
     )
     started: list[Path] = []
+
+    def start(path: Path) -> None:
+        # As the real one does: the started worker's pid, here a live process.
+        started.append(path)
+        finish.finish_dir(path).mkdir(exist_ok=True)
+        (finish.finish_dir(path) / "worker.pid").write_text(str(os.getpid()), encoding="utf-8")
+
     monkeypatch.setattr(finish, "find_tools", lambda settings=None: TOOLS)
-    monkeypatch.setattr(finish, "start_worker", started.append)
+    monkeypatch.setattr(finish, "start_worker", start)
 
     text = await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="finish")
 
@@ -79,8 +89,13 @@ async def test_finish_step_marks_the_shots_and_starts_one_worker(backend, tmp_pa
     finishing = json.loads((tmp_path / "ingredients.finish.json").read_text(encoding="utf-8"))
     assert finishing == {"03": {"status": "queued", "source": str(Path("C:/assets/03.mp4")), "output": None, "error": None}}
 
+    # A worker waiting for the LTX queue is at work: no second one.
     again = await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="finish")
     assert "03: already queued" in again and len(started) == 1
+    # It is gone with the shot still queued: asking again starts one.
+    (finish.finish_dir(manifest_path) / "worker.pid").write_text("999999", encoding="utf-8")
+    await _call("ltx_storyboard_run", manifest_path=str(manifest_path), step="finish")
+    assert len(started) == 2
 
     collected = await _call("ltx_storyboard_collect", manifest_path=str(manifest_path))
     assert "## Finish" in collected and "- 03: queued" in collected
@@ -153,3 +168,48 @@ def test_seedvr2_names_the_missing_weights(tmp_path, monkeypatch):
     assert "seedvr2_ema_7b_fp16.safetensors" in str(error.value)
     assert "esrgan" not in str(error.value)
     assert finish.settings_from({"model": "seedvr2-7b"}).model == "seedvr2-7b"
+
+
+def test_the_finished_clip_keeps_the_sound_ltx_made():
+    for settings in (finish.Settings(), SEEDVR2):
+        encode = _commands(settings)[-1]
+        assert encode[encode.index("-i", encode.index("-framerate")) + 3] == str(Path("C:/clips/05.mp4"))
+        assert encode[encode.index("-map") : encode.index("-map") + 6] == ["-map", "0:v", "-map", "1:a?", "-c:a", "copy"]
+
+
+def test_a_second_worker_leaves_the_work_to_the_first(tmp_path, monkeypatch):
+    manifest_path = tmp_path / "ingredients.json"
+    folder = finish.finish_dir(manifest_path)
+    folder.mkdir()
+    (folder / "worker.pid").write_text("4242", encoding="utf-8")
+    monkeypatch.setattr(finish, "_pid_exists", lambda pid: pid == 4242)
+    monkeypatch.setattr(finish, "_work", lambda *args: pytest.fail("a second worker ran"))
+
+    finish.work(manifest_path)
+
+    assert (folder / "worker.pid").read_text(encoding="utf-8") == "4242"
+    assert finish.worker_alive({}, folder)
+
+
+@pytest.mark.skipif(shutil.which("ffmpeg") is None or shutil.which("ffprobe") is None, reason="needs ffmpeg")
+def test_the_hdr10_grain_encode_runs_on_real_frames_and_keeps_the_sound(tmp_path):
+    """ffmpeg itself: the untagged PNG frames reach HDR10 with grain, and the clip's sound comes along."""
+    frames, source, dest = tmp_path / "frames", tmp_path / "clip.mp4", tmp_path / "final.mp4"
+    frames.mkdir()
+    quiet = ["ffmpeg", "-y", "-hide_banner", "-loglevel", "error"]
+    subprocess.run([*quiet, "-f", "lavfi", "-i", "testsrc=size=128x72:rate=24:duration=0.25", str(frames / "%08d.png")], check=True)
+    subprocess.run(
+        [*quiet, "-f", "lavfi", "-i", "testsrc=size=128x72:rate=24:duration=0.25", "-f", "lavfi",
+         "-i", "sine=frequency=440:duration=0.25", "-c:v", "libx264", "-c:a", "aac", "-shortest", str(source)],
+        check=True,
+    )
+
+    subprocess.run(finish._encode(quiet, frames, "%08d.png", "1", "24/1", [], dest, finish.Settings(grain=6), source), check=True)
+
+    streams = subprocess.run(
+        ["ffprobe", "-v", "error", "-show_entries", "stream=codec_type,codec_name,color_transfer,color_primaries",
+         "-of", "json", str(dest)], capture_output=True, text=True, check=True,
+    )
+    found = {s["codec_type"]: s for s in json.loads(streams.stdout)["streams"]}
+    assert found["video"]["codec_name"] == "hevc" and found["video"]["color_transfer"] == "smpte2084"
+    assert found["video"]["color_primaries"] == "bt2020" and found["audio"]["codec_name"] == "aac"

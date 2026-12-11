@@ -509,3 +509,37 @@ def test_storyboard_1088p_is_a_clip_resolution_with_a_1080p_image(tmp_path):
     shot = manifest.shots[0]
     assert project.shot_resolution(manifest, shot) == "1088p"
     assert project.shot_image_resolution(manifest, shot) == "1080p"
+
+
+@pytest.mark.anyio
+async def test_storyboard_load_brings_the_finished_clip_of_the_current_clip(backend, tmp_path):
+    """The finishing step's file of a shot's clip goes to the app as its finished version, once."""
+    for ingredient in _EXAMPLE["manifest"]["ingredients"]:
+        for photo in ingredient["photos"]:
+            (tmp_path / photo).parent.mkdir(parents=True, exist_ok=True)
+            (tmp_path / photo).write_bytes(b"png")
+    manifest = {**_EXAMPLE["manifest"], "shots": [{**shot, "effects": []} for shot in _EXAMPLE["manifest"]["shots"]]}
+    manifest_path = tmp_path / "ingredients.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    state = {key: {k: v for k, v in entry.items() if k != "effects"} for key, entry in _EXAMPLE["state"].items()}
+    (tmp_path / "ingredients.state.json").write_text(json.dumps(state), encoding="utf-8")
+    final = tmp_path / "03_3840x2176_24fps.mp4"
+    final.write_bytes(b"mp4")
+    finishing = {"03": {"status": "succeeded", "source": state["03"]["clip"]["output"], "output": str(final)}}
+    (tmp_path / "ingredients.finish.json").write_text(json.dumps(finishing), encoding="utf-8")
+
+    text = await _call("ltx_storyboard_load", manifest_path=str(manifest_path), mode="update")
+
+    shots = {shot["id"]: shot for shot in backend.state.inbox["doc"]["shots"]}
+    assert shots["02"]["finished"] is None
+    assert shots["03"]["finished"]["fromAssetId"] == shots["03"]["video"]["assetId"]
+    assert str(final) in backend.state.ingested and "1 finished clips" in text
+    # Sent again: the file is not added a second time.
+    count = backend.state.ingested.count(str(final))
+    await _call("ltx_storyboard_load", manifest_path=str(manifest_path), mode="update")
+    assert backend.state.ingested.count(str(final)) == count
+    # Made from another clip than the current one: not sent.
+    finishing["03"]["source"] = "C:/outputs/old.mp4"
+    (tmp_path / "ingredients.finish.json").write_text(json.dumps(finishing), encoding="utf-8")
+    await _call("ltx_storyboard_load", manifest_path=str(manifest_path), mode="update")
+    assert {shot["id"]: shot for shot in backend.state.inbox["doc"]["shots"]}["03"]["finished"] is None

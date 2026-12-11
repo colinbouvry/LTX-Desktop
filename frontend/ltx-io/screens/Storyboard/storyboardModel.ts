@@ -372,7 +372,7 @@ export function readStoryboardInbox(raw: unknown): StoryboardInbox | null {
 
 /**
  * Brings the runs of a storyboard the MCP server sent into the open one, shot by shot (same
- * id): its image, approval, clip, effect runs and resolution. The words and settings of the
+ * id): its image, approval, clip, effect runs, finished clip and resolution. The words and settings of the
  * open storyboard stay; its shots the update does not name, and the update's other shots,
  * are left alone. What the update made wins: it was sent on purpose, after the open one.
  */
@@ -394,6 +394,7 @@ export function mergeStoryboardRuns(
     }
     if (sent.video != null) next.video = sent.video;
     if (sent.effects.some((step) => step.job != null)) next.effects = sent.effects;
+    if (sent.finished != null) next.finished = sent.finished;
     if (sent.resolution != null) next.resolution = sent.resolution;
     if (JSON.stringify(next) === JSON.stringify(shot)) return shot;
     changed += 1;

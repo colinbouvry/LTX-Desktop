@@ -90,6 +90,7 @@
         "approved": false,
         "video": null,
         "effects": [],
+        "finished": null,
         "resolution": null
       },
       {
@@ -145,6 +146,7 @@
             "job": null
           }
         ],
+        "finished": null,
         "resolution": "1080p"
       }
     ]
@@ -222,6 +224,7 @@
         "approved": false,
         "video": null,
         "effects": [],
+        "finished": null,
         "resolution": null
       },
       {
@@ -289,6 +292,7 @@
             "job": null
           }
         ],
+        "finished": null,
         "resolution": "1080p"
       }
     ]

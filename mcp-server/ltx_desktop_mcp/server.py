@@ -959,7 +959,10 @@ async def ltx_storyboard_load(manifest_path: str, mode: Literal["replace", "upda
     run_assets = {
         path: made.get(path) or await _asset_id(path) for path in project.run_paths(manifest, state)
     }
-    doc = project.storyboard_doc(manifest, asset_ids, state, run_assets)
+    finished = await _finished_clips(manifest, state, run_assets)
+    if state:
+        project.write_state(state_file, state)
+    doc = project.storyboard_doc(manifest, asset_ids, state, run_assets, finished)
     await client.request("PUT", "/api/storyboard/inbox", json_body={"title": manifest.title, "doc": doc, "mode": mode})
     shots = doc["shots"]
     lines = [
@@ -968,7 +971,8 @@ async def ltx_storyboard_load(manifest_path: str, mode: Literal["replace", "upda
         f"- Already made: {sum(shot['still'] is not None for shot in shots)} images "
         f"({sum(shot['approved'] for shot in shots)} approved), "
         f"{sum(shot['video'] is not None for shot in shots)} clips, "
-        f"{sum(step['job'] is not None for shot in shots for step in shot['effects'])} effect runs",
+        f"{sum(step['job'] is not None for shot in shots for step in shot['effects'])} effect runs, "
+        f"{sum(shot['finished'] is not None for shot in shots)} finished clips (Send to timeline uses them)",
         "- The open Storyboard screen adds them to its shots within a few seconds."
         if mode == "update"
         else "- Open the Storyboard screen (or click the app window) and accept to replace the current one.",
@@ -978,6 +982,32 @@ async def ltx_storyboard_load(manifest_path: str, mode: Literal["replace", "upda
         lines.append("- Lengths changed to ones the app allows:")
         lines.extend(f"  - {line}" for line in rounded)
     return "\n".join(lines)
+
+
+async def _finished_clips(
+    manifest: project.Manifest, state: dict[str, Any], run_assets: dict[str, str]
+) -> dict[str, str]:
+    """The finishing step's file of each shot's current clip, by shot id, added to run_assets.
+
+    The file becomes an asset of the app once: its id is kept in the shot's state entry.
+    """
+    finishing = finish.read_finish_state(finish.finish_state_path(manifest.path))
+    found: dict[str, str] = {}
+    for shot in manifest.shots:
+        entry = state.get(shot.id)
+        done = finishing.get(shot.id) or {}
+        if not isinstance(entry, dict) or done.get("status") != "succeeded" or not done.get("output"):
+            continue
+        source = finish.source_clip(entry)
+        output = str(done["output"])
+        if source is None or Path(str(done.get("source"))) != source or not Path(output).is_file():
+            continue
+        cached = entry.get("finished_asset") or {}
+        if cached.get("output") != output or not cached.get("asset_id"):
+            entry["finished_asset"] = {"output": output, "asset_id": await _asset_id(output)}
+        run_assets[output] = str(entry["finished_asset"]["asset_id"])
+        found[shot.id] = output
+    return found
 
 
 _BUSY = ("queued", "running", "cancelling")
@@ -1320,7 +1350,8 @@ def _queue_finish(
             queued += 1
             lines.append(f"- {shot.id}: queued ({source.name})")
     finish.write_finish_state(finish_file, finishing)
-    if queued and not finish.worker_alive(finishing):
+    waiting = any(entry.get("status") == "queued" for entry in finishing.values())
+    if waiting and not finish.worker_alive(finishing, finish.finish_dir(manifest.path)):
         finish.start_worker(manifest.path)
         lines.append("Worker started: it waits while LTX Desktop is generating.")
     elif queued:
